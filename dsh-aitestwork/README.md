@@ -32,6 +32,8 @@
 
 ## 使用
 
+UI/API 资产运行先建立固定流程任务：分页召回项目及复用资产、为 UI 快照已审核的系统/项目规则、选择复用或新建分支，再执行并核对原始证据、运行记录和本地报告。可先用 `aitestwork_begin_automation_workflow` 得到 `workflowId` 与 UI `coverageTaskId`，完成规则适用性和覆盖清单确认后将该 ID 传给执行工具；直接执行时插件自动建任务。`aitestwork_get_automation_workflow` 可查看各节点，证据恢复或规则确认后用 `aitestwork_finalize_automation_workflow` 复核。单用例 PASS 但规则覆盖未确认、证据未回写或报告缺失时，流程结论为 `INCOMPLETE`。流程状态保存在本机 `~/.dsh/aitestwork-workflows/`；Work 仍保存正式规则、覆盖任务、资产和运行证据。此流程约束本插件的运行入口，同机凭据绕过插件直调后端不受此门禁控制。
+
 1. 在 DSH 插件页添加 `.tgz`，重启并确认插件已启用。
 2. 不连接 AITestWork 时，直接说“按这份需求先列测试点，再设计独立用例并保存在本机”。本地设计有唯一 ID 和版本，保存在 `~/.dsh/aitestwork-local/designs/`。继续说“给这条用例建立 Playwright 映射并执行”，报告、截图、trace 和录屏只保存在本机，结果标记 `LOCAL_ONLY`。
 3. 需要项目 TOM、Wiki、正式用例或证据回写时，在 AITestWork Web 登录生成一次性绑定码，复制完整绑定命令到 DSH。模型 API Key 与 AITestWork 连接凭据分别由 DSH 和 AITestWork 管理。

@@ -17,6 +17,7 @@ import { copyUiAssetVersion, findAutoAssetCandidates, type MappingEdit } from '.
 import { displayReport } from './report-display.js'
 import { designModeApproval, executionScope, EXECUTION_TOOLS, SCOPE_TTL_MS } from './rule-guard.js'
 import { unclassifiedTool } from './tool-boundaries.js'
+import { AutomationWorkflowStore, type Execution } from './automation-workflow.js'
 
 export const name = 'aitestwork'
 export const inject = ['tools', 'commands', 'credentials', 'skills', 'systemPrompt']
@@ -25,9 +26,9 @@ function asText(value: unknown): string {
   return JSON.stringify(value)
 }
 
-function asVisibleReport(value: { reportPath?: string; result?: string }, kind: string): string {
+function asVisibleReport(value: { reportPath?: string; result?: string; workflowResult?: string }, kind: string): string {
   if (process.env.NODE_TEST_CONTEXT) return asText(value)
-  return asText({ ...value, ...displayReport(value, kind) })
+  return asText({ ...value, ...displayReport({ ...value, result: value.workflowResult || value.result }, kind) })
 }
 
 function bindingPrincipal(binding: Binding): string {
@@ -37,7 +38,8 @@ function bindingPrincipal(binding: Binding): string {
 function renderAutomationResult(value: string): Array<{ type: 'text'; text: string }> {
   try {
     const run = JSON.parse(value) as { result?: string; status?: string; reportPath?: string; reportViewerPath?: string;
-      reportError?: string; windowCloseError?: string; browserWindowClosed?: boolean }
+      reportError?: string; windowCloseError?: string; browserWindowClosed?: boolean;
+      workflowId?: string; workflowResult?: string; coverageTaskId?: number; reason?: string }
     const result = run.result === 'PASS' ? '单条用例通过；整轮规则覆盖须查看任务判定' : run.result ? `未通过（${run.result}）` : '未执行'
     const storage = run.status === 'LOCAL_ONLY' ? '仅本机保存，未回写 AITestWork'
       : run.status === 'LOCAL_CAPTURE_INCOMPLETE' ? '本机采集未完成，未回写 AITestWork'
@@ -49,7 +51,8 @@ function renderAutomationResult(value: string): Array<{ type: 'text'; text: stri
       : run.reportError ? `本地测试报告生成失败：${run.reportError}` : '本次没有生成本地测试报告'
     const window = run.browserWindowClosed === undefined ? '' : run.browserWindowClosed
       ? '浏览器窗口回收：已完成\n' : `浏览器窗口回收：失败（${run.windowCloseError || '原因待查'}）\n`
-    return [{ type: 'text', text: `执行结果：${result}\n回写状态：${storage}\n${window}${report}\n${value}` }]
+    const workflow = run.workflowId ? `\n流程任务：${run.workflowId}，结论：${run.workflowResult || 'BLOCKED'}${run.coverageTaskId ? `，规则覆盖任务：${run.coverageTaskId}` : ''}` : ''
+    return [{ type: 'text', text: `执行结果：${result}\n回写状态：${storage}${workflow}${run.reason ? `\n阻塞原因：${run.reason}` : ''}\n${window}${report}\n${value}` }]
   } catch { return [{ type: 'text', text: value }] }
 }
 
@@ -83,7 +86,7 @@ export function apply(ctx: Context) {
   ctx.systemPrompt.section({
     name: 'aitestwork:reuse-before-ui-automation',
     order: 92,
-    text: '每次准备 UI/API 自动化先用 aitestwork_prepare_auto_execution 搜索目标项目、跨项目复用版和系统级版；修改相似 UI 场景再用 aitestwork_find_auto_asset_candidates 补查已有映射。确无适用候选才重新生成。细节见 aitestwork Skill。',
+    text: 'Work UI/API 自动化按固定流程执行：资产召回、规则快照、复用分支、执行、证据、报告、结论。已有映射调用 aitestwork_begin_automation_workflow 取得任务 ID；执行入口也会自动建立流程。只有流程结论 PASS 才可称整轮完成。细节见 aitestwork Skill。',
   })
   const skillFile = new URL('../skills/aitestwork/SKILL.md', import.meta.url)
   const skillText = readFileSync(skillFile, 'utf8')
@@ -98,6 +101,76 @@ export function apply(ctx: Context) {
   const localDesigns = new LocalDesignStore()
   const localCoverage = new LocalCoverageStore()
   const offlineAutomation = new OfflineAutomation(undefined, undefined, adminLogs)
+  const automationFlows = new AutomationWorkflowStore()
+  async function assetScenario(projectId: number, assetId: number) {
+    const binding = await currentBinding(ctx)
+    const asset = await callApi<{ caseKind: string; caseId: number; caseNo: string }>(binding,
+      `${projectPath(projectId)}/automation-assets/${assetId}`)
+    const detail = asset.caseKind === 'DRAFT'
+      ? await callUserApi<{ draft?: { caseTitle?: string; moduleName?: string }; caseTitle?: string; moduleName?: string }>(
+        binding, `/api/aitestwork/dsh/user/projects/${projectId}/drafts/${asset.caseId}`)
+      : await callApi<{ caseTitle?: string; moduleName?: string }>(binding,
+        `${projectPath(projectId)}/cases/${asset.caseId}`)
+    const item = ('draft' in detail && detail.draft ? detail.draft : detail) as
+      { caseTitle?: string; moduleName?: string }
+    return [item.caseTitle, item.moduleName, asset.caseNo].filter(Boolean).join(' · ')
+  }
+  async function startAutomationFlow(projectId: number, assetId: number, targetUrl: string,
+    kind: 'UI' | 'API') {
+    const binding = await currentBinding(ctx)
+    return automationFlows.start(binding, { projectId, assetId, targetUrl, kind,
+      scenario: await assetScenario(projectId, assetId) })
+  }
+  async function runWithAutomationFlow(projectId: number, assetId: number, targetUrl: string,
+    kind: 'UI' | 'API', workflowId: string | undefined, execute: (binding: Binding) => Promise<Execution>) {
+    const binding = await currentBinding(ctx)
+    let flow = workflowId ? await automationFlows.get(workflowId, bindingPrincipal(binding))
+      : await startAutomationFlow(projectId, assetId, targetUrl, kind)
+    if (flow.projectId !== projectId || flow.assetId !== assetId || flow.kind !== kind
+        || flow.targetOrigin !== new URL(targetUrl).origin)
+      throw new Error('自动化任务与当前资产、类型或目标站点不匹配')
+    if (workflowId && flow.scenario !== await assetScenario(projectId, assetId))
+      throw new Error('归属用例已修改，请重新建立自动化任务并召回资产')
+    if (flow.result === 'BLOCKED') return { status: 'WORKFLOW_BLOCKED', result: 'BLOCKED',
+      workflowId: flow.id, reason: flow.nodes.find(node => node.status === 'BLOCKED' || node.status === 'FAILED')?.error }
+    let produced: Execution | undefined
+    flow = await automationFlows.execute(flow, async () => { produced = await execute(binding); return produced }, binding)
+    return { ...produced, workflowId: flow.id, workflowResult: flow.result,
+      coverageTaskId: flow.coverageTaskId, branch: flow.branch,
+      nodes: flow.nodes.map(node => ({ name: node.name, status: node.status, error: node.error })) }
+  }
+  ctx.tools.register(defineTool({
+    name: 'aitestwork_begin_automation_workflow',
+    description: '按归属用例真实标题启动固定流程：分页召回资产、快照已审核规则、决定复用分支；UI 返回 coverageTaskId，先判定规则适用性并确认清单，再带 workflowId 执行。无需用户提供关键词。',
+    parameters: { projectId: { type: 'number', required: true }, assetId: { type: 'number', required: true },
+      targetUrl: { type: 'string', required: true }, assetType: { type: 'string', required: true, description: 'UI 或 API' } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute({ projectId, assetId, targetUrl, assetType }) {
+      if (assetType !== 'UI' && assetType !== 'API') throw new Error('自动化类型须为 UI 或 API')
+      return asText(await startAutomationFlow(projectId, assetId, targetUrl, assetType))
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'aitestwork_get_automation_workflow',
+    description: '读取自动化流程节点、资产召回分支、规则快照、证据和报告状态；失败后可按任务 ID 查看具体阻塞节点。',
+    parameters: { workflowId: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute({ workflowId }) {
+      const binding = await currentBinding(ctx)
+      return asText(await automationFlows.get(workflowId, bindingPrincipal(binding)))
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'aitestwork_finalize_automation_workflow',
+    description: '规则清单确认或证据补传后，重新读取 Work 规则覆盖判定和本地报告，更新本轮自动化任务结论。',
+    parameters: { workflowId: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute({ workflowId }) {
+      const binding = await currentBinding(ctx)
+      const flow = await automationFlows.get(workflowId, bindingPrincipal(binding))
+      return asText(await automationFlows.finalize(flow, binding))
+    },
+  }))
   ctx.tools.register(defineTool({
     name: 'aitestwork_local_coverage_start',
     description: '无需 AITestWork，建立本机 UI 规则覆盖任务并返回完整通用规则快照。单用例 PASS 不代表任务完成。',
@@ -1308,13 +1381,15 @@ export function apply(ctx: Context) {
       params: { type: 'object', additionalProperties: true, description: '运行时受控测试数据；避免在映射中写真实个人信息' },
       versionNo: { type: 'number', description: '首次验证或自愈候选版本号；日常省略以使用当前已验证版' },
       headless: { type: 'boolean', description: '是否无界面执行；默认 false。切换模式会关闭空闲的旧浏览器窗口，运行中的采集会话不会被切换' },
+      workflowId: { type: 'string', description: '已准备的固定流程任务 ID；省略时自动建立，但动态规则需在执行后补全' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => renderAutomationResult(value) },
-    async execute({ projectId, assetId, targetUrl, params, versionNo, headless }) {
+    async execute({ projectId, assetId, targetUrl, params, versionNo, headless, workflowId }) {
       const values = (params || {}) as Record<string, unknown>
       if (Object.values(values).some(value => typeof value !== 'string')) throw new Error('运行时测试数据必须是字符串')
-      return asVisibleReport(await executeAutomationAsset(await currentBinding(ctx), capture, projectId, assetId,
-        targetUrl, values as Record<string, string>, versionNo, headless || false, adminLogs), 'AITestWork UI')
+      return asVisibleReport(await runWithAutomationFlow(projectId, assetId, targetUrl, 'UI', workflowId,
+        async binding => executeAutomationAsset(binding, capture, projectId, assetId,
+          targetUrl, values as Record<string, string>, versionNo, headless || false, adminLogs)), 'AITestWork UI')
     },
   }))
 
@@ -1424,13 +1499,15 @@ export function apply(ctx: Context) {
       targetUrl: { type: 'string', required: true },
       params: { type: 'object', additionalProperties: true },
       versionNo: { type: 'number', description: '首次或候选验证的版本号；日常复跑省略' },
+      workflowId: { type: 'string', description: '已准备的固定流程任务 ID；省略时自动建立' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => renderAutomationResult(value) },
-    async execute({ projectId, assetId, targetUrl, params, versionNo }) {
+    async execute({ projectId, assetId, targetUrl, params, versionNo, workflowId }) {
       const values = (params || {}) as Record<string, unknown>
       if (Object.values(values).some(value => typeof value !== 'string')) throw new Error('接口测试参数必须是字符串')
-      return asVisibleReport(await executeApiAutomationAsset(await currentBinding(ctx), projectId, assetId,
-        targetUrl, values as Record<string, string>, versionNo, undefined, adminLogs), 'AITestWork API')
+      return asVisibleReport(await runWithAutomationFlow(projectId, assetId, targetUrl, 'API', workflowId,
+        async binding => executeApiAutomationAsset(binding, projectId, assetId,
+          targetUrl, values as Record<string, string>, versionNo, undefined, adminLogs)), 'AITestWork API')
     },
   }))
 

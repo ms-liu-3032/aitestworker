@@ -41,6 +41,7 @@ export const TOOL_BOUNDARIES: Record<string, ToolBoundary> = {
   aitestwork_save_case_draft: 'BACKEND_ROUTE',
   aitestwork_save_stage: 'BACKEND_ROUTE',
   aitestwork_start_ui_coverage: 'BACKEND_ROUTE',
+  aitestwork_begin_automation_workflow: 'BACKEND_ROUTE',
   aitestwork_start_work: 'BACKEND_ROUTE',
   aitestwork_update_local_case: 'BACKEND_ROUTE',
   // LOCAL_STORE
@@ -62,6 +63,8 @@ export const TOOL_BOUNDARIES: Record<string, ToolBoundary> = {
   aitestwork_find_auto_asset_candidates: 'READ_ONLY',
   aitestwork_find_navigation_anchors: 'READ_ONLY',
   aitestwork_get_api_evidence: 'READ_ONLY',
+  aitestwork_get_automation_workflow: 'READ_ONLY',
+  aitestwork_finalize_automation_workflow: 'RUNNER_EVIDENCE',
   aitestwork_get_auto_asset_version: 'READ_ONLY',
   aitestwork_get_auto_runs: 'READ_ONLY',
   aitestwork_get_capture_evidence: 'READ_ONLY',

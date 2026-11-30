@@ -47,6 +47,8 @@ DSH `workflow` 的 `agent({ schema })` 只接受受限 JSON Schema：根为 `typ
 
 ## 自动化资产与自愈
 
+Work UI/API 自动化采用固定节点链：资产召回 → 已审核规则快照 → 复用或新建分支 → 执行 → 原始证据回写 → 本地报告 → 整轮结论。已有资产先调用 `aitestwork_begin_automation_workflow`，无需用户提供关键词；插件从归属用例标题、模块和编号检索并分页取尽候选。若有相关旧映射，必须复用本项目映射或采用已发布版本；候选检索失败、范围截断或规则快照失败时不执行。取得 `workflowId` 和 UI `coverageTaskId` 后，逐条判定本轮快照规则、补齐场景和证据；规则适用性须由人确认。执行工具携带 `workflowId`；遗漏时插件会自动建立任务，但不能把未确认规则的单条 PASS 说成整轮 PASS。执行后读取 `workflowResult`、`reportPath` 和各节点；中断或人工确认后用 `aitestwork_finalize_automation_workflow` 复核，`INCOMPLETE/BLOCKED/FAIL` 均不得汇报全量通过。任务节点落盘，可用 `aitestwork_get_automation_workflow` 查看失败位置。DSH 内置 `workflow` 仅用于并行分工，不替代此业务流程的资产、规则和证据检查。
+
 单点 UI 任务先查 `aitestwork_find_navigation_anchors`，只看当前项目已验证、已审核资产的入口页、目标页和资产 ID；命中后用 `aitestwork_get_auto_asset_version` 读完整映射。新映射把 `navigation={entryPage,steps,arrival}` 与功能 `page/steps/assertions` 分开保存；导航步骤从真实可达入口执行，到达定位器及目标路径都须核对。已有不带 navigation 的映射仍按原 page 直接执行。检索为空只说明当前项目返回范围没有匹配，仍需检查跨项目复用候选，不能直接从头猜入口。
 
 创建 UI/API 执行映射时，工具和后端均再次检索已审核候选；命中相关候选时禁止凭模型填写理由直接从零创建，先读完整版本并复制本项目映射，或采用跨项目发布版。复制/采用后仍须运行、保存证据并审核。没有相关候选时才允许新建；检索故障须中止，不能当成空结果。

@@ -84,7 +84,7 @@ test('rule coverage uses a server verdict and host-reviewed user confirmation', 
 
 test('changed UI requirement finds the existing mapping before a new script is designed', async () => {
   const { tools, commands, promptSections, skills } = harness()
-  assert.match(promptSections.get('aitestwork:reuse-before-ui-automation').text, /aitestwork_find_auto_asset_candidates/)
+  assert.match(promptSections.get('aitestwork:reuse-before-ui-automation').text, /aitestwork_begin_automation_workflow/)
   assert.match(skills.get('aitestwork').content, /业务语义修订，不是定位失效/)
   const requested = []
   globalThis.fetch = async (url) => {
