@@ -20,6 +20,14 @@ const colors: Record<string, string> = {
   ARCHIVED: 'bg-gray-200 text-gray-600',
 };
 
+function navigationInfo(mapping: Record<string, unknown>) {
+  const value = mapping.navigation;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const anchor = value as { entryPage?: unknown; steps?: unknown; arrival?: unknown };
+  if (typeof anchor.entryPage !== 'string' || !Array.isArray(anchor.steps)) return null;
+  return { entryPage: anchor.entryPage, targetPage: String(mapping.page || ''), steps: anchor.steps.length };
+}
+
 function approvalBlocker(asset: AutomationAsset): string | null {
   if (asset.caseMissing) return '关联用例已不存在；请舍弃此资产并为现有用例建立映射';
   if (asset.caseStale) return '关联用例已改版；须生成候选版并重新执行验证';
@@ -451,6 +459,7 @@ export default function AutomationAssets() {
           ? `在 DSH 中说“重新验证项目 ${project} 中自动化资产 #${selected.id} 的候选 v${candidate.versionNo}”。` : ''}</p>}
       {selected.caseStale && !selected.caseMissing && <p className="mt-2 text-sm text-amber-700">用例已从 v{selected.sourceCaseVersion} 更新到 v{selected.caseVersion}；复验通过后再审核。</p>}
       {version && <div className="mt-4"><h3 className="mb-2 text-sm font-semibold">执行映射</h3>
+        {selected.assetType === 'UI' && navigationInfo(version.mapping) && <p className="mb-2 rounded border border-blue-100 bg-blue-50 p-2 text-sm text-blue-900">导航锚点：{navigationInfo(version.mapping)?.entryPage} → {navigationInfo(version.mapping)?.targetPage} · {navigationInfo(version.mapping)?.steps} 步；到达后再执行本用例功能步骤。</p>}
         {selected.assetType === 'API' && <p className="mb-2 text-xs text-gray-500">密钥以引用保存；执行证据仅含请求摘要、响应哈希和断言结果。</p>}
         <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded bg-gray-50 p-3 text-xs">{JSON.stringify(version.mapping, null, 2)}</pre></div>}
       {candidate && <div className="mt-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm">候选 v{candidate.versionNo}：{candidate.status === 'DRAFT' ? '待验证' : '已舍弃'}。修订依据：{candidate.changeReason}<pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify(candidate.mapping, null, 2)}</pre></div>}

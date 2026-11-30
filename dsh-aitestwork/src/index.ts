@@ -1078,10 +1078,9 @@ export function apply(ctx: Context) {
       caseId: { type: 'number', required: true },
       assetType: { type: 'string', description: 'UI 或 API；省略时为 UI' },
       mapping: { type: 'object', required: true, additionalProperties: true },
-      freshReason: { type: 'string', description: '有候选但全部不适用时说明原因' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-    async execute({ projectId, workSessionId, requestKey, caseKind, caseId, assetType, mapping, freshReason }) {
+    async execute({ projectId, workSessionId, requestKey, caseKind, caseId, assetType, mapping }) {
       const binding = await currentBinding(ctx)
       const detail = caseKind === 'DRAFT'
         ? await callUserApi<{ draft?: { caseTitle?: string; moduleName?: string }; caseTitle?: string; moduleName?: string }>(
@@ -1092,10 +1091,11 @@ export function apply(ctx: Context) {
       if (!scenario) throw new Error('归属用例缺少标题，无法先查复用资产')
       const params = new URLSearchParams({ projectId: String(projectId), query: scenario,
         assetType: assetType || 'UI', offset: '0', limit: '50' })
-      const candidates = await callApi<Array<{ scope: string; assetId: number; publicationId?: number }>>(
+      const candidates = await callApi<Array<{ scope: string; assetId: number; publicationId?: number; matchScore: number }>>(
         binding, `/api/aitestwork/dsh/tools/automation-publications/candidates?${params}`)
-      if (candidates.length && (!freshReason || freshReason.trim().length < 20))
-        throw new Error(`发现 ${candidates.length} 个可复用候选，请先读取并验证。确实不适用时说明候选编号和原因再重新生成：${JSON.stringify(candidates.slice(0, 5))}`)
+      const related = candidates.filter(candidate => candidate.matchScore >= 6)
+      if (related.length)
+        throw new Error(`发现 ${related.length} 个相关执行映射，新建入口已关闭。请读取并复制本项目候选，或采用跨项目发布版：${JSON.stringify(related.slice(0, 5))}`)
       return asText(await callApi(binding, `${projectPath(projectId)}/automation-assets`, 'POST',
         { workSessionId, requestKey, caseKind, caseId, assetType, mapping }))
     },
@@ -1115,6 +1115,21 @@ export function apply(ctx: Context) {
   }))
 
   ctx.tools.register(defineTool({
+    name: 'aitestwork_find_navigation_anchors',
+    description: '单点 UI 测试先检索当前项目已验证且已审核的导航锚点；只返回入口、目标路径、用例和资产版本，不加载完整功能步骤。选中后再读取完整映射。结果最多 50 条，空结果不代表跨项目复用库没有入口。',
+    parameters: {
+      projectId: { type: 'number', required: true },
+      query: { type: 'string', required: true, description: '页面名称、路径或用例业务词；最多 100 字' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute({ projectId, query }) {
+      const params = new URLSearchParams({ query })
+      return asText(await callApi(await currentBinding(ctx),
+        `${projectPath(projectId)}/automation-assets/navigation-anchors?${params}`))
+    },
+  }))
+
+  ctx.tools.register(defineTool({
     name: 'aitestwork_copy_ui_asset_version',
     description: '从已验证的 UI 映射复制原页面、步骤、定位和断言，仅应用明确的差异，保存为同一用例的待验证新版本或新用例的 v1 资产。业务条件变化用此工具，不能伪装成只改 locator 的自愈；保存后仍须真实运行并按规则审核。',
     parameters: {
@@ -1125,7 +1140,7 @@ export function apply(ctx: Context) {
       requestKey: { type: 'string', required: true, description: '重试保持不变的幂等键' },
       changeReason: { type: 'string', required: true, description: '业务修订依据，至少 10 字' },
       edits: { type: 'array', required: true, items: { type: 'object', additionalProperties: true },
-        description: '1–20 项差异，每项 {operation:replace|insert|remove,section:page|steps|assertions|logAssertions,index?:从0开始,value?:完整步骤/断言对象或页面路径}；未列出的旧步骤及UI/API/日志断言自动保留，改业务预期须重新验证审核' },
+        description: '1–20 项差异，每项 {operation:replace|insert|remove,section:page|navigation|steps|assertions|logAssertions,index?:从0开始,value?:完整步骤/断言对象或页面路径}；未列出的旧步骤及UI/API/日志断言自动保留，改业务预期须重新验证审核' },
       expectedVersion: { type: 'number', description: 'REVISE 必填：来源资产 currentVersion' },
       targetCaseKind: { type: 'string', description: 'NEW_CASE 必填：DRAFT 或 FORMAL' },
       targetCaseId: { type: 'number', description: 'NEW_CASE 必填：新用例 ID' },

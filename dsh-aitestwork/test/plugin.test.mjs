@@ -197,6 +197,7 @@ test('UI asset copy preserves unaffected steps and creates a revision from small
     ],
   }))
   assert.equal(newCase.saved.id, 31)
+  assert.equal(savedNew.sourceAssetId, 21)
   assert.equal(savedNew.mapping.caseNo, 'DSH-30')
   assert.deepEqual(savedNew.mapping.steps[0], original.steps[0])
   assert.throws(() => applyMappingEdits(original, [
@@ -394,14 +395,15 @@ test('reuse-first preparation and adoption use the bound project and reject a fr
     if (path.endsWith('/api/aitestwork/dsh/bind')) return respond({ userToken: 'user_secret', agentToken: 'agent_secret', userId: 9, connectionId: 3 })
     calls.push({ path, method: options.method })
     if (path.endsWith('/drafts/20')) return respond({ draft: { caseTitle: '访客预约', moduleName: '访客管理' } })
-    if (path.endsWith('/automation-publications/candidates')) return respond([{ scope: 'REUSABLE', assetId: 5, publicationId: 7 }])
+    if (path.endsWith('/automation-publications/candidates')) return respond([{ scope: 'REUSABLE', assetId: 5, publicationId: 7, matchScore: 9 }])
     return respond({ id: 19 })
   }
   await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   await tools.get('aitestwork_prepare_auto_execution').execute({ projectId: 18, scenario: '访客预约', assetType: 'UI' })
   await assert.rejects(() => tools.get('aitestwork_create_auto_asset').execute({ projectId: 18,
     workSessionId: 6, requestKey: 'new-mapping', caseKind: 'DRAFT', caseId: 20, assetType: 'UI',
-    mapping: { caseNo: 'TC-20', page: '/test', steps: [], assertions: [] } }), /可复用候选/)
+    freshReason: '模型自称全部候选不适用，这段话不能绕过召回门禁',
+    mapping: { caseNo: 'TC-20', page: '/test', steps: [], assertions: [] } }), /新建入口已关闭/)
   await tools.get('aitestwork_adopt_reusable_automation').execute({ projectId: 18,
     publicationId: 7, workSessionId: 6, requestKey: 'adopt-7', caseKind: 'DRAFT', caseId: 20 })
   assert.equal(calls.at(-1).path, '/api/aitestwork/dsh/tools/automation-publications/7/adopt')

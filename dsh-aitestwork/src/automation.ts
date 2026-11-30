@@ -15,6 +15,7 @@ type Step = { type: 'click' | 'fill' | 'press' | 'select' | 'check' | 'uncheck' 
 type Assertion = LocatorSpec & { locator?: LocatorSpec; expected?: string; match?: 'contains' | 'equals';
   timeout?: number; waitBefore?: number; state?: 'visible' | 'hidden' }
 export type Mapping = { caseNo: string; page: string; steps: Step[]; assertions: Assertion[]; logAssertions?: LogRule[];
+  navigation?: { entryPage: string; steps: Step[]; arrival: LocatorSpec };
   uiCoverage?: { ruleCode: string; fieldKey: string; role: 'POSITIVE' | 'NEGATIVE'; fieldStepIndex: number;
     submitStepIndex: number; errorAssertionIndex?: number; noSuccessAssertionIndex?: number };
   ruleCoverage?: { ruleCode: string; subjectKey: string; assertionIndex: number } }
@@ -156,8 +157,27 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
   let stage: 'NAVIGATION' | 'STEP' | 'ASSERTION' = 'NAVIGATION'
   let fixedWaitTotalMs = 0
   try {
-    const response = await page.goto(pageUrl.href, { waitUntil: 'domcontentloaded', timeout: 30_000 })
-    if (response && response.status() >= 500) throw new Error(`被测服务 HTTP ${response.status()}`)
+    if (mapping.navigation) {
+      const entryUrl = resolveTargetPage(pageUrl.origin, mapping.navigation.entryPage)
+      const navigationResult = await runUiMapping(page, {
+        caseNo: mapping.caseNo, page: mapping.navigation.entryPage,
+        steps: mapping.navigation.steps, assertions: [mapping.navigation.arrival],
+      }, entryUrl, params)
+      if (navigationResult.result !== 'PASS') return {
+        ...navigationResult, failureStepIndex: undefined,
+        failureReason: `导航锚点失败（步骤 ${navigationResult.failureStepIndex === undefined ? '到达校验' : navigationResult.failureStepIndex + 1}）：${navigationResult.failureReason || navigationResult.result}`,
+      }
+      const arrived = new URL(page.url())
+      if (arrived.origin !== pageUrl.origin || arrived.pathname !== pageUrl.pathname
+          || (pageUrl.search && arrived.search !== pageUrl.search)) {
+        throw new Error(`导航到达路径不符：期望 ${pageUrl.pathname}，实际 ${arrived.pathname}`)
+      }
+      fixedWaitTotalMs = mapping.navigation.steps.filter(step => step.type === 'wait')
+        .reduce((sum, step) => sum + (step.timeoutMs || 0), 0)
+    } else {
+      const response = await page.goto(pageUrl.href, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+      if (response && response.status() >= 500) throw new Error(`被测服务 HTTP ${response.status()}`)
+    }
     stage = 'STEP'
     for (let index = 0; index < mapping.steps.length; index++) {
       const step = mapping.steps[index]

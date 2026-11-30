@@ -19,6 +19,32 @@ class AutomationAssetServiceTest {
             mock(DshWorkSessionService.class), mock(DshCaptureService.class));
 
     @Test
+    void newAutomationNeedsARecalledSourceWhenRelatedAssetsExist() {
+        var candidates = java.util.List.<java.util.Map<String, Object>>of(java.util.Map.of("assetId", 42L));
+        assertThrows(BusinessException.class, () -> AutomationAssetService.requireReuseSource(candidates, null));
+        assertThrows(BusinessException.class, () -> AutomationAssetService.requireReuseSource(candidates, 99L));
+        assertDoesNotThrow(() -> AutomationAssetService.requireReuseSource(candidates, 42L));
+        assertDoesNotThrow(() -> AutomationAssetService.requireReuseSource(java.util.List.of(), null));
+    }
+
+    @Test
+    void copiedMappingMustRetainSourceActions() throws Exception {
+        JsonNode source = mapper.readTree("""
+                {"steps":[{"type":"click","locator":{"by":"text","value":"入口"}},
+                  {"type":"fill","locator":{"by":"label","value":"手机号"},"data":"${phone}"},
+                  {"type":"click","locator":{"by":"text","value":"提交"}}]}
+                """);
+        JsonNode changedOneStep = mapper.readTree("""
+                {"steps":[{"type":"click","locator":{"by":"text","value":"入口"}},
+                  {"type":"fill","locator":{"by":"label","value":"邮箱"},"data":"${email}"},
+                  {"type":"click","locator":{"by":"text","value":"提交"}}]}
+                """);
+        assertDoesNotThrow(() -> AutomationAssetService.requireDerivedMapping(source, changedOneStep));
+        assertThrows(BusinessException.class, () -> AutomationAssetService.requireDerivedMapping(source,
+                mapper.readTree("{\"steps\":[{\"type\":\"click\",\"locator\":{\"by\":\"text\",\"value\":\"全新流程\"}}]}")));
+    }
+
+    @Test
     void batchPublicationRejectsInvalidAndDuplicateTargets() {
         assertThrows(BusinessException.class, () -> service.publishReusableBatch(1L,
                 new AutomationAssetService.BatchPublicationInput(java.util.List.of()), null));
@@ -90,6 +116,23 @@ class AutomationAssetServiceTest {
         many.add(mapper.readTree("{\"type\":\"wait\",\"timeoutMs\":30000}"));
         many.add(mapper.readTree("{\"type\":\"wait\",\"timeoutMs\":30000}"));
         assertThrows(BusinessException.class, () -> service.canonical(valid, "TC-001"));
+    }
+
+    @Test
+    void navigationAnchorIsValidatedSeparatelyFromFeatureSteps() throws Exception {
+        var mapping = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree("""
+                {"caseNo":"TC-001","page":"/settings","navigation":{
+                  "entryPage":"/home","steps":[{"type":"click","locator":{"by":"text","value":"设置"}}],
+                  "arrival":{"by":"role","value":"heading","name":"设置"}},
+                 "steps":[{"type":"click","locator":{"by":"text","value":"保存"}}],
+                 "assertions":[{"by":"text","value":"保存成功"}]}
+                """);
+        assertDoesNotThrow(() -> service.canonical(mapping, "TC-001"));
+        ((com.fasterxml.jackson.databind.node.ObjectNode) mapping.path("navigation")).put("entryPage", "https://other.test/");
+        assertThrows(BusinessException.class, () -> service.canonical(mapping, "TC-001"));
+        ((com.fasterxml.jackson.databind.node.ObjectNode) mapping.path("navigation")).put("entryPage", "/home");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) mapping.path("navigation")).set("arrival", mapper.readTree("{}"));
+        assertThrows(BusinessException.class, () -> service.canonical(mapping, "TC-001"));
     }
 
     @Test

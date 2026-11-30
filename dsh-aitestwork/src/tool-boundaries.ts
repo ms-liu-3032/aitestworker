@@ -60,6 +60,7 @@ export const TOOL_BOUNDARIES: Record<string, ToolBoundary> = {
   aitestwork_local_set_mapping: 'LOCAL_STORE',
   // READ_ONLY
   aitestwork_find_auto_asset_candidates: 'READ_ONLY',
+  aitestwork_find_navigation_anchors: 'READ_ONLY',
   aitestwork_get_api_evidence: 'READ_ONLY',
   aitestwork_get_auto_asset_version: 'READ_ONLY',
   aitestwork_get_auto_runs: 'READ_ONLY',

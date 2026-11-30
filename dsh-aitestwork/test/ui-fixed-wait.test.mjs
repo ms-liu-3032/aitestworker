@@ -63,3 +63,29 @@ test('real Playwright wait allows a reset with no DOM status to settle', { skip:
     await new Promise(resolve => server.close(resolve))
   }
 })
+
+test('navigation anchor reaches a feature page before running its local steps', { skip: !browserInfo }, async () => {
+  const server = createServer((request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    response.end(request.url === '/home' ? '<a href="/settings">进入设置</a>'
+      : '<h1>设置</h1><button onclick="output.textContent=\'保存成功\'">保存</button><div id="output"></div>')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const browser = await chromium.launch({ executablePath: browserInfo.executablePath, headless: true })
+  try {
+    const actual = { caseNo: 'TC-NAV', page: '/settings', navigation: {
+      entryPage: '/home', steps: [{ type: 'click', locator: { by: 'text', value: '进入设置' } }],
+      arrival: { by: 'role', value: 'heading', name: '设置' },
+    }, steps: [{ type: 'click', locator: { by: 'text', value: '保存' } }],
+    assertions: [{ by: 'text', value: '保存成功' }] }
+    validateLocalMapping(actual)
+    const result = await runUiMapping(await browser.newPage(), actual,
+      new URL(`http://127.0.0.1:${server.address().port}/settings`))
+    assert.equal(result.result, 'PASS', result.failureReason)
+    assert.throws(() => validateLocalMapping({ ...actual, navigation: { ...actual.navigation,
+      entryPage: 'https://wrong.test/' } }), /导航锚点/)
+  } finally {
+    await browser.close()
+    await new Promise(resolve => server.close(resolve))
+  }
+})

@@ -26,6 +26,12 @@ public class DshAutomationAssetController {
         return ApiResponse.ok(assets.list(projectId, user(auth)));
     }
 
+    @GetMapping("/navigation-anchors")
+    public ApiResponse<List<Map<String, Object>>> navigationAnchors(@PathVariable Long projectId,
+            @RequestParam(defaultValue = "") String query, Authentication auth) {
+        return ApiResponse.ok(assets.navigationAnchors(projectId, query, user(auth)));
+    }
+
     @PostMapping
     public ApiResponse<AutomationAssetService.Asset> create(@PathVariable Long projectId,
             @RequestBody AutomationAssetService.CreateInput input, Authentication auth) {

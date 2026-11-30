@@ -47,6 +47,10 @@ DSH `workflow` 的 `agent({ schema })` 只接受受限 JSON Schema：根为 `typ
 
 ## 自动化资产与自愈
 
+单点 UI 任务先查 `aitestwork_find_navigation_anchors`，只看当前项目已验证、已审核资产的入口页、目标页和资产 ID；命中后用 `aitestwork_get_auto_asset_version` 读完整映射。新映射把 `navigation={entryPage,steps,arrival}` 与功能 `page/steps/assertions` 分开保存；导航步骤从真实可达入口执行，到达定位器及目标路径都须核对。已有不带 navigation 的映射仍按原 page 直接执行。检索为空只说明当前项目返回范围没有匹配，仍需检查跨项目复用候选，不能直接从头猜入口。
+
+创建 UI/API 执行映射时，工具和后端均再次检索已审核候选；命中相关候选时禁止凭模型填写理由直接从零创建，先读完整版本并复制本项目映射，或采用跨项目发布版。复制/采用后仍须运行、保存证据并审核。没有相关候选时才允许新建；检索故障须中止，不能当成空结果。
+
 收到“原有场景的条件、字段、流程或预期改了”的任务，先判定本轮使用 AITestWork 还是本地资产。AITestWork 模式先调用 `aitestwork_find_auto_asset_candidates`，再对最相关的候选调用 `aitestwork_get_auto_asset_version` 读取完整映射，并读取归属草稿或正式用例的完整前置、步骤和预期；必要时看最近运行证据。候选检索只覆盖当前用户可访问且接口返回范围内的资产，空结果要说明范围，不能直接断言“没有旧脚本”。本地模式先用 `aitestwork_local_list_designs` 和 `aitestwork_local_get_design` 查找已有用例及映射。先写出旧条件、新条件、保持不变的流程、需要改动的输入和断言，再决定版本归属：本人草稿的同一用例改版时先按用例 ID 修订草稿，再沿用原资产 ID 按当前版本提交映射候选；正式用例的业务预期已变时，不直接覆盖旧正式用例，先生成待审核的新草稿与独立映射；确实新增一条独立场景时，以读到的旧映射为模板，建立新用例和对应资产，保留来源资产 ID，并把映射的 `caseNo` 改为新用例编号。不能把整条流程重新猜一遍，也不能因用户开了新会话就从零生成已有映射。
 
 条件或预期变化属于业务语义修订，不是定位失效。只改需要变化的步骤、测试数据和断言；原有已验证的页面入口、控件定位、等待条件和未受影响的断言应保留。AITestWork 中优先调用 `aitestwork_copy_ui_asset_version`：传已验证的来源资产和版本、`REVISE` 或 `NEW_CASE`、稳定幂等键、具体差异列表；工具从服务端读取旧映射并保留未修改部分，避免由模型重写整份大 JSON。新用例先保存草稿并取得真实用例 ID/编号，再用 `NEW_CASE` 将复制映射绑定新用例；同一草稿修订后用 `REVISE` 沿原资产生成候选版本。若原映射与新需求冲突，按已确认的新需求改，并逐项解释差异；若旧定位实际失败，再按定位自愈流程添加有界备用分支。提交候选后用 `aitestwork_run_auto_asset` 指定候选版本真实执行，保存截图、trace、运行记录和本地报告；未跑通或未审核时明确标为候选，不能称为可日常复跑的正式脚本。业务断言变更须按当前 AITestWork 审核规则处理，不能借定位自愈自动通过。若项目、权限或后端不可用，停止声称已复用 AITestWork 资产并报告具体缺口。
@@ -75,7 +79,7 @@ UI 写入链路仍需覆盖实际界面交互。对于同名按钮，优先使�
 
 执行验证与审核是两件事：首次执行映射或人工修订版跑通后，在 AITestWork Web 的“自动化资产”页面审核当前版本，可勾选多项批量审核。正式资产的每次自愈仍需人工审核；已审核的个人草稿资产仅改定位的自愈版在原始证据上传、候选版 PASS 后由 AITestWork 自动通过。只有 `status=VERIFIED` 且 `reviewStatus=APPROVED` 才能日常免模型复跑或发布跨项目复用。用户要求修改某条映射时，先按唯一 `assetId` 读取资产和当前版本，再用 `aitestwork_revise_auto_asset` 生成待验证的新版本，并执行验证；不要新建重复资产，也不要直接改旧版本。用户明确要求删除某条映射时，用 `aitestwork_delete_auto_asset` 按 `assetId` 舍弃，保留历史版本、运行和证据；不要删除归属的测试用例。用户撤销未跑通的修订候选时可用 `aitestwork_discard_auto_asset_candidate`，随后再提交新修订。DSH 不得自行审核正式资产。
 
-自动化执行先调用 `aitestwork_prepare_auto_execution`，用用户自然语言场景检索本项目、跨项目复用级和已审核系统级版本；不要求用户另给关键词。优先复用当前项目的有效映射；跨项目版本调用 `aitestwork_get_reusable_automation` 核对完整映射，再用 `aitestwork_adopt_reusable_automation` 复制为本项目待验证资产，真实执行并审核。仅在候选均不适配时创建新映射，并在 `freshReason` 写明候选 ID 与原因。发布的冻结版不会被源项目后续修订覆盖；被撤回或替代的版本不再作为默认候选。
+自动化执行先调用 `aitestwork_prepare_auto_execution`，用用户自然语言场景检索本项目、跨项目复用级和已审核系统级版本；不要求用户另给关键词。优先复用当前项目的有效映射；跨项目版本调用 `aitestwork_get_reusable_automation` 核对完整映射，再用 `aitestwork_adopt_reusable_automation` 复制为本项目待验证资产，真实执行并审核。服务端检索不到相关候选时才可从零创建；有候选时必须复制或采用，不能以模型填写的理由绕过。发布的冻结版不会被源项目后续修订覆盖；被撤回或替代的版本不再作为默认候选。
 
 L2 执行映射归属具体用例 ID，用 `aitestwork_create_auto_asset` 存为 v1 草稿，包含站内页面路径、顺序步骤、运行时测试数据参数和可观察断言；不得当作 Wiki 正文或只存 Excel。版本、`verified`、`healCount` 由 AITestWork 管理，不写进映射。首次传 `versionNo=1` 调 `aitestwork_run_auto_asset` 跑通并回写原始证据后才变成 VERIFIED；以后读取当前 VERIFIED 版并调用一次执行工具，不逐步让模型重新推理。运行时依次尝试主定位与最多 4 个备用定位，只有全部定位失败才让模型参与；运行失败后只在结果为 `LOCATOR_FAILURE` 时读取失败用例、当前版本和现场证据，使用 `aitestwork_propose_auto_heal` 仅修改 locator，并显式执行候选版本。AITestWork 自动保留并去重最近的定位分支，最多 4 个备用分支；候选未跑通则保留旧版。自愈次数用于观察，不再按累计次数阻断；频繁修复时应补稳定锚点。断言、环境、数据冲突或业务失败不得自动改预期。跨项目发布只由 Web 项目管理者操作，并冻结已验证正式用例的指定版本。若返回 `EVIDENCE_PENDING`，先用 `aitestwork_capture_stop` 重试上传，再用返回的同一个 `runPayload` 调 `aitestwork_record_auto_run`；若返回 `RUN_WRITE_PENDING`，直接用返回的同一个 `runPayload` 重试 `aitestwork_record_auto_run`。两种待处理状态都不能声称运行结果已落库。测试数据使用项目认可的受控账号与数据，映射只保存参数名，不硬编码真实个人信息；不得把某种位数、格式或前缀默认视为不会触发真实通知。修改原有用例草稿时，先用 `aitestwork_get_case_draft_revision` 读版本，再用 `aitestwork_revise_case_draft` 原位修订；不要因修改一条用例而新建多份草稿。
 创建 L2 的字段必须精确：`steps[*].type` 是动作，`steps[*].locator` 使用 `by/value`（nth 使用 `by/base/index`），输入步骤用 `data`；`assertions[*].locator` 同样使用 `by/value`，可选文本预期字段为 `expected`。不得用 `action`、步骤级 `value` 或 `expect` 替代。先读取归属草稿或正式用例的准确 `caseNo`，不能从标题猜编号。

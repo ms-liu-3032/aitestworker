@@ -7,7 +7,7 @@ type CaseSummary = { id: number; caseNo: string; caseTitle: string; moduleName: 
 type Mapping = { caseNo: string; page: string; steps: Record<string, unknown>[];
   assertions: Record<string, unknown>[]; logAssertions?: Record<string, unknown>[]; [key: string]: unknown }
 type Version = { mapping: Mapping; status: string; versionNo: number }
-export type MappingEdit = { operation: 'replace' | 'insert' | 'remove'; section: 'page' | 'steps' | 'assertions' | 'logAssertions';
+export type MappingEdit = { operation: 'replace' | 'insert' | 'remove'; section: 'page' | 'navigation' | 'steps' | 'assertions' | 'logAssertions';
   index?: number; value?: unknown }
 
 function terms(value: string): string[] {
@@ -84,7 +84,15 @@ export function applyMappingEdits(source: Mapping, edits: MappingEdit[], targetC
   if (!Array.isArray(mapping.steps) || !Array.isArray(mapping.assertions)) throw new Error('原映射缺少步骤或断言')
   for (const edit of edits) {
     if (!edit || !['replace', 'insert', 'remove'].includes(edit.operation)
-        || !['page', 'steps', 'assertions', 'logAssertions'].includes(edit.section)) throw new Error('映射差异操作无效')
+        || !['page', 'navigation', 'steps', 'assertions', 'logAssertions'].includes(edit.section)) throw new Error('映射差异操作无效')
+    if (edit.section === 'navigation') {
+      if (edit.index !== undefined || edit.operation === 'insert'
+          || (edit.operation === 'replace' && (!edit.value || typeof edit.value !== 'object'
+            || Array.isArray(edit.value)))) throw new Error('导航锚点只允许整体替换或移除')
+      if (edit.operation === 'remove') delete mapping.navigation
+      else mapping.navigation = structuredClone(edit.value)
+      continue
+    }
     if (edit.section === 'page') {
       if (edit.operation !== 'replace' || edit.index !== undefined
           || typeof edit.value !== 'string' || !edit.value.startsWith('/')) throw new Error('页面路径只能替换为站内路径')
@@ -152,7 +160,8 @@ export async function copyUiAssetVersion(binding: Binding, input: {
   const mapping = applyMappingEdits(version.mapping, input.edits, input.targetCaseNo)
   const saved = await callApi(binding, `${path}/automation-assets`, 'POST', {
     workSessionId: input.workSessionId, requestKey: input.requestKey,
-    caseKind: input.targetCaseKind, caseId: input.targetCaseId, assetType: 'UI', mapping,
+    caseKind: input.targetCaseKind, caseId: input.targetCaseId, assetType: 'UI',
+    sourceAssetId: asset.id, mapping,
   })
   return { mode: input.mode, sourceAssetId: asset.id, sourceVersionNo: version.versionNo,
     changedSections: input.edits.map(edit => `${edit.operation}:${edit.section}:${edit.index ?? ''}`), saved }

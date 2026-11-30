@@ -56,6 +56,23 @@ export function validateLocalMapping(mapping: Mapping): void {
       || mapping.page.startsWith('//') || !Array.isArray(mapping.steps) || mapping.steps.length === 0
       || mapping.steps.length > 100 || !Array.isArray(mapping.assertions) || mapping.assertions.length === 0
       || mapping.assertions.length > 30) throw new Error('本地 UI 映射需要站内页面、1–100 个步骤和 1–30 个断言')
+  if (mapping.navigation) {
+    const anchor = mapping.navigation
+    if (Object.keys(anchor).some(key => !['entryPage', 'steps', 'arrival'].includes(key))
+        || Object.keys(anchor).length !== 3 || typeof anchor.entryPage !== 'string'
+        || !anchor.entryPage.startsWith('/') || anchor.entryPage.startsWith('//')
+        || !Array.isArray(anchor.steps) || anchor.steps.length < 1 || anchor.steps.length > 20
+        || !anchor.arrival || typeof anchor.arrival !== 'object') {
+      throw new Error('导航锚点需要入口路径、1–20 个步骤和到达定位器')
+    }
+    validateLocalMapping({ caseNo: mapping.caseNo, page: anchor.entryPage,
+      steps: anchor.steps, assertions: [anchor.arrival] })
+    const navWait = anchor.steps.filter(step => step.type === 'wait')
+      .reduce((sum, step) => sum + (step.timeoutMs || 0), 0)
+    const featureWait = mapping.steps.filter(step => step.type === 'wait')
+      .reduce((sum, step) => sum + (step.timeoutMs || 0), 0)
+    if (navWait + featureWait > 60_000) throw new Error('导航和功能步骤的固定等待总时长不能超过 60000 毫秒')
+  }
   validateLogMapping(mapping)
   let fixedWaitTotalMs = 0
   for (const step of mapping.steps) {

@@ -56,7 +56,12 @@ public class AutomationAssetService {
     }
 
     public record CreateInput(Long workSessionId, String requestKey, String caseKind, Long caseId,
-                              String assetType, JsonNode mapping) {}
+                              String assetType, JsonNode mapping, Long sourceAssetId) {
+        public CreateInput(Long workSessionId, String requestKey, String caseKind, Long caseId,
+                           String assetType, JsonNode mapping) {
+            this(workSessionId, requestKey, caseKind, caseId, assetType, mapping, null);
+        }
+    }
     public record HealInput(String requestKey, Long failedRunId, String diagnosis, JsonNode mapping) {}
     public record ManualRevisionInput(String requestKey, Integer expectedVersion, String changeReason, JsonNode mapping) {}
     public record DispositionInput(String reason) {}
@@ -95,6 +100,10 @@ public class AutomationAssetService {
 
     @Transactional
     public Asset create(Long projectId, CreateInput input, CurrentUser user) {
+        return createInternal(projectId, input, user, false);
+    }
+
+    private Asset createInternal(Long projectId, CreateInput input, CurrentUser user, boolean adopting) {
         access.ensureCanAccess(projectId, user);
         if (input == null || input.workSessionId() == null) throw new BusinessException("需关联当前 DSH 测试任务");
         requireKey(input.requestKey());
@@ -127,6 +136,26 @@ public class AutomationAssetService {
             if (!hash.equals(versionHash(existing.id(), 1))) throw new BusinessException("该用例已有自动化资产，请提交版本修订");
             return existing;
         }
+        if (!adopting) {
+            String title = "DRAFT".equals(input.caseKind())
+                    ? jdbc.sql("SELECT case_title FROM test_case_draft WHERE id=? AND project_id=? AND created_by=?")
+                        .param(input.caseId()).param(projectId).param(user.id()).query(String.class).single()
+                    : jdbc.sql("SELECT case_title FROM test_case_asset WHERE id=? AND project_id=?")
+                        .param(input.caseId()).param(projectId).query(String.class).single();
+            List<Map<String, Object>> related = reuseCandidates(projectId, title, assetType, 0, 50, user).stream()
+                    .filter(item -> ((Number) item.get("matchScore")).intValue() >= 6).toList();
+            requireReuseSource(related, input.sourceAssetId());
+            if (input.sourceAssetId() != null) {
+                Asset source = get(projectId, input.sourceAssetId(), user);
+                if (!"UI".equals(source.assetType()) && !"API".equals(source.assetType())
+                    || !assetType.equals(source.assetType()) || !"VERIFIED".equals(source.status())
+                    || !"APPROVED".equals(source.reviewStatus()) || source.caseStale()
+                    || source.caseMissing() || source.caseUnavailable())
+                    throw new BusinessException("来源执行映射必须是本项目已验证且已审核的同类型资产");
+                requireDerivedMapping(version(projectId, source.id(), source.currentVersion(), user).mapping(),
+                        input.mapping());
+            }
+        }
         int sourceCaseVersion = caseVersion(projectId, input.caseKind(), input.caseId(), user);
         LocalDateTime now = clock.now();
         template.update("""
@@ -142,6 +171,29 @@ public class AutomationAssetService {
                 VALUES (?, 1, ?, ?, '首次执行映射', 'INITIAL', 'DRAFT', ?, ?, ?)
                 """, id, mapping, hash, input.requestKey(), user.id(), now);
         return get(projectId, id, user);
+    }
+
+    static void requireReuseSource(List<Map<String, Object>> related, Long sourceAssetId) {
+        if (related.isEmpty()) return;
+        if (sourceAssetId == null) throw new BusinessException("已有可复用执行映射，请先读取并复制或采用候选资产："
+                + related.stream().limit(5).map(item -> item.get("assetId").toString()).toList());
+        if (related.stream().noneMatch(item -> sourceAssetId.equals(((Number) item.get("assetId")).longValue())))
+            throw new BusinessException("来源资产不在本轮相关候选中，请重新检索并读取完整版本");
+    }
+
+    static void requireDerivedMapping(JsonNode source, JsonNode target) {
+        JsonNode original = source.path("steps");
+        JsonNode revised = target.path("steps");
+        if (!original.isArray() || !revised.isArray()) throw new BusinessException("来源或目标执行步骤无效");
+        List<JsonNode> actions = new ArrayList<>();
+        for (JsonNode step : original) if (!Set.of("wait", "waitFor").contains(text(step, "type"))) actions.add(step);
+        if (actions.isEmpty()) throw new BusinessException("来源映射缺少可复用的执行动作");
+        long retained = actions.stream().filter(action -> {
+            for (JsonNode candidate : revised) if (action.equals(candidate)) return true;
+            return false;
+        }).count();
+        if (retained < Math.max(1, (actions.size() + 1) / 2))
+            throw new BusinessException("新映射没有保留足够的来源动作；请复制旧版本并只修改差异");
     }
 
     public Map<String, Boolean> permissions(Long projectId, CurrentUser user) {
@@ -202,6 +254,49 @@ public class AutomationAssetService {
                 .params(params).param("size", size).param("offset", (long) (page - 1) * size)
                 .query(this::mapAsset).list();
         return new PageResult<>(items, total, page, size);
+    }
+
+    public List<Map<String, Object>> navigationAnchors(Long projectId, String query, CurrentUser user) {
+        access.ensureCanAccess(projectId, user);
+        String term = query == null ? "" : query.strip();
+        if (term.length() > 100) throw new BusinessException("导航锚点检索词最多 100 字");
+        String pattern = "%" + term.replace("!", "!!").replace("%", "!%")
+                .replace("_", "!_") + "%";
+        return jdbc.sql("""
+                SELECT a.id asset_id, a.current_version version_no,
+                       COALESCE(d.case_no,c.case_no) case_no,
+                       COALESCE(d.case_title,c.case_title) case_title,
+                       JSON_UNQUOTE(JSON_EXTRACT(v.mapping_json,'$.navigation.entryPage')) entry_page,
+                       JSON_UNQUOTE(JSON_EXTRACT(v.mapping_json,'$.page')) target_page,
+                       JSON_LENGTH(JSON_EXTRACT(v.mapping_json,'$.navigation.steps')) step_count
+                FROM automation_asset a
+                JOIN automation_asset_version v ON v.asset_id=a.id AND v.version_no=a.current_version
+                LEFT JOIN test_case_draft d ON a.case_kind='DRAFT' AND d.id=a.case_id
+                LEFT JOIN test_case_asset c ON a.case_kind='FORMAL' AND c.id=a.case_id
+                WHERE a.project_id=:projectId AND a.asset_type='UI' AND a.status='VERIFIED'
+                  AND v.review_status='APPROVED'
+                  AND ((a.case_kind='FORMAL' AND c.case_status='SUBMITTED' AND c.deprecated_at IS NULL
+                        AND c.version=a.source_case_version)
+                    OR (a.case_kind='DRAFT' AND a.created_by=:userId AND d.case_status='DRAFT'
+                        AND d.version_no=a.source_case_version))
+                  AND JSON_EXTRACT(v.mapping_json,'$.navigation.entryPage') IS NOT NULL
+                  AND (:term='' OR COALESCE(d.case_no,c.case_no) LIKE :pattern ESCAPE '!'
+                    OR COALESCE(d.case_title,c.case_title) LIKE :pattern ESCAPE '!'
+                    OR JSON_UNQUOTE(JSON_EXTRACT(v.mapping_json,'$.navigation.entryPage')) LIKE :pattern ESCAPE '!'
+                    OR JSON_UNQUOTE(JSON_EXTRACT(v.mapping_json,'$.page')) LIKE :pattern ESCAPE '!')
+                ORDER BY a.id DESC LIMIT 50
+                """).param("projectId", projectId).param("userId", user.id())
+                .param("term", term).param("pattern", pattern).query((rs, row) -> {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("assetId", rs.getLong("asset_id"));
+                    item.put("versionNo", rs.getInt("version_no"));
+                    item.put("caseNo", rs.getString("case_no"));
+                    item.put("caseTitle", rs.getString("case_title"));
+                    item.put("entryPage", rs.getString("entry_page"));
+                    item.put("targetPage", rs.getString("target_page"));
+                    item.put("navigationStepCount", rs.getInt("step_count"));
+                    return item;
+                }).list();
     }
 
     public Asset get(Long projectId, Long assetId, CurrentUser user) {
@@ -986,8 +1081,8 @@ public class AutomationAssetService {
         String caseNo = caseNo(projectId, input.caseKind(), input.caseId(), user);
         JsonNode mapping = ((JsonNode) publication.get("mapping")).deepCopy();
         ((ObjectNode) mapping).put("caseNo", caseNo);
-        Asset saved = create(projectId, new CreateInput(input.workSessionId(), input.requestKey(),
-                input.caseKind(), input.caseId(), (String) publication.get("assetType"), mapping), user);
+        Asset saved = createInternal(projectId, new CreateInput(input.workSessionId(), input.requestKey(),
+                input.caseKind(), input.caseId(), (String) publication.get("assetType"), mapping), user, true);
         List<Long> existing = jdbc.sql("SELECT source_publication_id FROM automation_adoption WHERE target_asset_id = ?")
                 .param(saved.id()).query(Long.class).list();
         if (!existing.isEmpty() && !existing.get(0).equals(publicationId))
@@ -1107,6 +1202,30 @@ public class AutomationAssetService {
         String page = text(mapping, "page");
         if (page == null || !page.startsWith("/") || page.startsWith("//") || page.length() > 1024)
             throw new BusinessException("页面须为被测站点内的相对路径");
+        JsonNode navigation = mapping.path("navigation");
+        if (!navigation.isMissingNode()) {
+            String entryPage = text(navigation, "entryPage");
+            JsonNode navSteps = navigation.path("steps");
+            JsonNode arrival = navigation.path("arrival");
+            if (!navigation.isObject() || navigation.size() != 3 || entryPage == null
+                    || !entryPage.startsWith("/") || entryPage.startsWith("//") || entryPage.length() > 1024
+                    || !navSteps.isArray() || navSteps.isEmpty() || navSteps.size() > 20
+                    || !arrival.isObject()) throw new BusinessException("导航锚点需要入口路径、1-20 个步骤和到达定位器");
+            ObjectNode navMapping = mapper.createObjectNode();
+            navMapping.put("caseNo", caseNo);
+            navMapping.put("page", entryPage);
+            navMapping.set("steps", navSteps);
+            ArrayNode arrivalAssertions = mapper.createArrayNode();
+            arrivalAssertions.add(arrival);
+            navMapping.set("assertions", arrivalAssertions);
+            canonical(navMapping, caseNo, "UI");
+            int navigationWaitMs = 0;
+            for (JsonNode step : navSteps) if ("wait".equals(text(step, "type"))) navigationWaitMs += step.path("timeoutMs").asInt();
+            int featureWaitMs = 0;
+            for (JsonNode step : mapping.path("steps")) if ("wait".equals(text(step, "type"))) featureWaitMs += step.path("timeoutMs").asInt();
+            if (navigationWaitMs + featureWaitMs > 60_000)
+                throw new BusinessException("导航和功能步骤的固定等待总时长不能超过 60000 毫秒");
+        }
         JsonNode steps = mapping.path("steps");
         JsonNode assertions = mapping.path("assertions");
         JsonNode uiCoverage = mapping.path("uiCoverage");
