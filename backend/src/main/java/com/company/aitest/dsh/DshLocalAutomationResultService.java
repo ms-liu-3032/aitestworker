@@ -80,7 +80,7 @@ public class DshLocalAutomationResultService {
             SELECT l.id, l.asset_id, l.version_no, l.local_run_id, l.result, l.duration_ms, l.report_sha256,
                 l.trace_sha256, l.screenshot_sha256, l.created_at, r.id AS run_id
             FROM dsh_local_automation_result l
-            LEFT JOIN automation_run r ON r.asset_id=l.asset_id AND r.request_key=l.local_run_id
+            LEFT JOIN automation_run r ON r.asset_id=l.asset_id AND BINARY r.request_key=BINARY l.local_run_id
             WHERE l.project_id=:projectId AND l.asset_id=:assetId AND l.created_by=:userId
             ORDER BY l.id DESC LIMIT 200
             """).param("projectId", projectId).param("assetId", assetId).param("userId", user.id())
@@ -96,7 +96,7 @@ public class DshLocalAutomationResultService {
             SELECT l.id, l.asset_id, l.version_no, l.local_run_id, l.result, l.duration_ms, l.report_sha256,
                 l.trace_sha256, l.screenshot_sha256, l.created_at, r.id AS run_id
             FROM dsh_local_automation_result l
-            LEFT JOIN automation_run r ON r.asset_id=l.asset_id AND r.request_key=l.local_run_id
+            LEFT JOIN automation_run r ON r.asset_id=l.asset_id AND BINARY r.request_key=BINARY l.local_run_id
             WHERE l.project_id=:projectId AND l.local_run_id=:localRunId AND l.created_by=:userId
             """).param("projectId", projectId).param("localRunId", localRunId).param("userId", user.id())
             .query((rs, row) -> new Outcome(rs.getLong("id"), rs.getLong("asset_id"), rs.getInt("version_no"),
