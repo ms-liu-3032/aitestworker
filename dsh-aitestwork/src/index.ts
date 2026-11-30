@@ -17,7 +17,7 @@ import { copyUiAssetVersion, findAutoAssetCandidates, type MappingEdit } from '.
 import { displayReport } from './report-display.js'
 import { designModeApproval, executionScope, EXECUTION_TOOLS, SCOPE_TTL_MS } from './rule-guard.js'
 import { unclassifiedTool } from './tool-boundaries.js'
-import { AutomationWorkflowStore, type Execution } from './automation-workflow.js'
+import { AutomationWorkflowStore, AutomationSuiteStore, type Execution } from './automation-workflow.js'
 
 export const name = 'aitestwork'
 export const inject = ['tools', 'commands', 'credentials', 'skills', 'systemPrompt']
@@ -81,7 +81,7 @@ export function apply(ctx: Context) {
   ctx.systemPrompt.section({
     name: 'aitestwork:complete-batch-automation',
     order: 91,
-    text: '大批任务先估算能否一轮完成；不能时自行拆分并可用 workflow，无须用户输入 workflow 关键词。先固定目标 ID，末尾核对完成项、失败项及证据，遗漏继续处理。细节见 aitestwork Skill。',
+    text: '大批自动化先用 aitestwork_begin_automation_suite 固定目标 ID 和逐项流程任务，再按隔离条件自行拆分并可用 DSH workflow，无须用户输入关键词。末尾调用套件复核，遗漏继续处理。细节见 aitestwork Skill。',
   })
   ctx.systemPrompt.section({
     name: 'aitestwork:reuse-before-ui-automation',
@@ -102,6 +102,7 @@ export function apply(ctx: Context) {
   const localCoverage = new LocalCoverageStore()
   const offlineAutomation = new OfflineAutomation(undefined, undefined, adminLogs)
   const automationFlows = new AutomationWorkflowStore()
+  const automationSuites = new AutomationSuiteStore(automationFlows)
   async function assetScenario(projectId: number, assetId: number) {
     const binding = await currentBinding(ctx)
     const asset = await callApi<{ caseKind: string; caseId: number; caseNo: string }>(binding,
@@ -169,6 +170,41 @@ export function apply(ctx: Context) {
       const binding = await currentBinding(ctx)
       const flow = await automationFlows.get(workflowId, bindingPrincipal(binding))
       return asText(await automationFlows.finalize(flow, binding))
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'aitestwork_begin_automation_suite',
+    description: '锁定一批自动化资产 ID 并逐个建立召回/规则任务。返回每条 workflowId；可按隔离条件分派子 Agent，最后必须调用套件复核，缺项不算完成。',
+    parameters: { projectId: { type: 'number', required: true },
+      items: { type: 'array', required: true, items: { type: 'object', additionalProperties: true },
+        description: '1–100 个 {assetId,assetType:UI|API,targetUrl}，ID 不重复' } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute({ projectId, items }) {
+      const parsed = (items as { assetId: number; assetType: 'UI' | 'API'; targetUrl: string }[])
+      if (!Array.isArray(parsed) || parsed.length < 1 || parsed.length > 100
+          || parsed.some(item => !Number.isSafeInteger(item.assetId) || item.assetId < 1
+            || !['UI', 'API'].includes(item.assetType) || !item.targetUrl)) throw new Error('套件资产列表无效')
+      const resolved = await Promise.all(parsed.map(async item => ({ assetId: item.assetId,
+        kind: item.assetType, targetUrl: item.targetUrl,
+        scenario: await assetScenario(projectId, item.assetId) })))
+      return asText(await automationSuites.start(await currentBinding(ctx), projectId, resolved))
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'aitestwork_finalize_automation_suite',
+    description: '核对固定资产 ID 清单、每条执行任务、证据和本地报告；只有全部流程 PASS 才返回套件 PASS，并列出遗漏资产 ID。',
+    parameters: { suiteId: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute({ suiteId }) { return asText(await automationSuites.finalize(suiteId, await currentBinding(ctx))) },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'aitestwork_get_automation_suite',
+    description: '查看固定资产清单及每项流程 ID 和执行状态，用于中断后只续做缺失资产。',
+    parameters: { suiteId: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute({ suiteId }) {
+      const binding = await currentBinding(ctx)
+      return asText(await automationSuites.get(suiteId, bindingPrincipal(binding)))
     },
   }))
   ctx.tools.register(defineTool({

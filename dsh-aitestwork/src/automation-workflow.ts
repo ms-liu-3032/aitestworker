@@ -18,6 +18,10 @@ export type Workflow = { id: string; principal: string; projectId: number; asset
   targetOrigin: string; scenario: string; branch?: 'REUSE' | 'FRESH'; coverageTaskId?: number;
   result: 'RUNNING' | 'BLOCKED' | 'INCOMPLETE' | 'PASS' | 'FAIL';
   nodes: Node[]; execution?: Execution; createdAt: string; updatedAt: string }
+export type Suite = { id: string; principal: string; projectId: number; createdAt: string; updatedAt: string;
+  result: 'RUNNING' | 'INCOMPLETE' | 'PASS' | 'FAIL' | 'BLOCKED';
+  items: { assetId: number; kind: Kind; targetOrigin: string; workflowId?: string; status: string;
+    error?: string; reportPath?: string }[] }
 const NODES: NodeName[] = ['RECALL', 'RULE_SNAPSHOT', 'BRANCH', 'EXECUTE', 'EVIDENCE', 'REPORT', 'VERDICT']
 
 /** Persist each transition before continuing. This is a task ledger, not an alternative Hub asset database. */
@@ -176,5 +180,82 @@ export class AutomationWorkflowStore {
       { result: task.result, caseResult: execution.result, coverageResult,
         reportPath: execution.reportPath, coverageTaskId: task.coverageTaskId })
     return task
+  }
+}
+
+/** A fixed expected-ID ledger for DSH workflow/subagent batches. Missing agents cannot vanish in summaries. */
+export class AutomationSuiteStore {
+  constructor(private readonly workflows: AutomationWorkflowStore,
+    private readonly root = join(homedir(), '.dsh', 'aitestwork-workflows')) {}
+
+  private file(id: string) {
+    if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('套件任务 ID 无效')
+    return join(this.root, `suite-${id}.json`)
+  }
+
+  private async save(suite: Suite) {
+    suite.updatedAt = new Date().toISOString()
+    await mkdir(this.root, { recursive: true, mode: 0o700 })
+    const temp = join(this.root, `.suite-${suite.id}.${randomUUID()}.tmp`)
+    await writeFile(temp, JSON.stringify(suite, null, 2), { flag: 'wx', mode: 0o600 })
+    await rename(temp, this.file(suite.id))
+  }
+
+  async get(id: string, principal: string) {
+    const suite = JSON.parse(await readFile(this.file(id), 'utf8')) as Suite
+    if (suite.principal !== principal) throw new Error('套件任务与当前 Hub 连接不匹配')
+    return suite
+  }
+
+  async start(binding: Binding, projectId: number,
+    items: { assetId: number; kind: Kind; targetUrl: string; scenario: string }[]) {
+    if (!Number.isSafeInteger(projectId) || projectId < 1 || !Array.isArray(items)
+        || items.length < 1 || items.length > 100 || new Set(items.map(item => item.assetId)).size !== items.length)
+      throw new Error('套件须有 1–100 个互不重复的资产 ID')
+    const now = new Date().toISOString()
+    const suite: Suite = { id: randomUUID(), principal: JSON.stringify([binding.serverUrl,
+      binding.userId, binding.connectionId]), projectId, createdAt: now, updatedAt: now,
+      result: 'RUNNING', items: items.map(item => ({ assetId: item.assetId, kind: item.kind,
+        targetOrigin: new URL(item.targetUrl).origin, status: 'PENDING' })) }
+    await this.save(suite)
+    for (let index = 0; index < items.length; index++) {
+      try {
+        const flow = await this.workflows.start(binding, { projectId, ...items[index] })
+        suite.items[index].workflowId = flow.id
+        suite.items[index].status = flow.result === 'BLOCKED' ? 'BLOCKED' : 'READY'
+        suite.items[index].error = flow.nodes.find(node => node.status === 'FAILED' || node.status === 'BLOCKED')?.error
+      } catch (error) {
+        suite.items[index].status = 'BLOCKED'
+        suite.items[index].error = error instanceof Error ? error.message : String(error)
+      }
+      await this.save(suite)
+    }
+    suite.result = suite.items.some(item => item.status === 'BLOCKED') ? 'INCOMPLETE' : 'RUNNING'
+    await this.save(suite)
+    return suite
+  }
+
+  async finalize(id: string, binding: Binding) {
+    const principal = JSON.stringify([binding.serverUrl, binding.userId, binding.connectionId])
+    const suite = await this.get(id, principal)
+    for (const item of suite.items) {
+      if (!item.workflowId) continue
+      try {
+        let flow = await this.workflows.get(item.workflowId, principal)
+        if (flow.execution) flow = await this.workflows.finalize(flow, binding)
+        item.status = flow.result
+        item.reportPath = flow.execution?.reportPath
+        item.error = flow.nodes.find(node => node.status === 'FAILED' || node.status === 'BLOCKED')?.error
+      } catch (error) {
+        item.status = 'BLOCKED'
+        item.error = error instanceof Error ? error.message : String(error)
+      }
+    }
+    suite.result = suite.items.every(item => item.status === 'PASS') ? 'PASS'
+      : suite.items.some(item => item.status === 'FAIL') ? 'FAIL' : 'INCOMPLETE'
+    await this.save(suite)
+    return { ...suite, expected: suite.items.length,
+      completed: suite.items.filter(item => item.status === 'PASS' || item.status === 'FAIL').length,
+      missingAssetIds: suite.items.filter(item => !['PASS', 'FAIL'].includes(item.status)).map(item => item.assetId) }
   }
 }

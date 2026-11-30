@@ -34,7 +34,7 @@ function harness() {
 test('full batch automation guidance requires orchestration and complete ID reconciliation', () => {
   const { promptSections, skills } = harness()
   assert.match(promptSections.get('aitestwork:complete-batch-automation').text, /workflow/)
-  assert.match(promptSections.get('aitestwork:complete-batch-automation').text, /核对完成项、失败项及证据/)
+  assert.match(promptSections.get('aitestwork:complete-batch-automation').text, /aitestwork_begin_automation_suite/)
   assert.ok(['local-test-mode', 'case-design-preflight', 'complete-batch-automation',
     'reuse-before-ui-automation'].reduce((sum, name) =>
     sum + promptSections.get(`aitestwork:${name}`).text.length, 0) < 600)

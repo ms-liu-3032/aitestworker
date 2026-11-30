@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AutomationWorkflowStore } from '../dist/automation-workflow.js'
+import { AutomationWorkflowStore, AutomationSuiteStore } from '../dist/automation-workflow.js'
 
 const binding = { serverUrl: 'https://hub.example', agentToken: 'test', userToken: 'test',
   userId: 7, connectionId: 8 }
@@ -98,5 +98,35 @@ test('API workflow reaches PASS only with a stored run and a real local report',
       run: { id: 61 }, evidenceId: 12, reportPath: report }), binding)
     assert.equal(result.result, 'PASS')
     assert.ok(calls.every(([path]) => !path.includes('ui-coverage')))
+  } finally { globalThis.fetch = prior; await rm(root, { recursive: true, force: true }) }
+})
+
+test('suite keeps the fixed asset inventory and reports the missing ID until every run is complete', async () => {
+  const prior = globalThis.fetch
+  const root = await mkdtemp(join(tmpdir(), 'aitest-flow-'))
+  try {
+    stub([])
+    const workflows = new AutomationWorkflowStore(root)
+    const suites = new AutomationSuiteStore(workflows, root)
+    const suite = await suites.start(binding, 2, [
+      { assetId: 8, kind: 'API', scenario: '查询访客', targetUrl: 'https://api.example/' },
+      { assetId: 9, kind: 'API', scenario: '新增访客', targetUrl: 'https://api.example/' },
+    ])
+    assert.equal(suite.items.length, 2)
+    const report = join(root, 'report.html')
+    await writeFile(report, '<html>report</html>')
+    const first = await workflows.get(suite.items[0].workflowId, suite.principal)
+    await workflows.execute(first, async () => ({ status: 'RECORDED', result: 'PASS',
+      run: { id: 81 }, reportPath: report }), binding)
+    const partial = await suites.finalize(suite.id, binding)
+    assert.equal(partial.result, 'INCOMPLETE')
+    assert.deepEqual(partial.missingAssetIds, [9])
+    assert.equal(partial.completed, 1)
+    const second = await workflows.get(suite.items[1].workflowId, suite.principal)
+    await workflows.execute(second, async () => ({ status: 'RECORDED', result: 'PASS',
+      run: { id: 82 }, reportPath: report }), binding)
+    const complete = await suites.finalize(suite.id, binding)
+    assert.equal(complete.result, 'PASS')
+    assert.deepEqual(complete.missingAssetIds, [])
   } finally { globalThis.fetch = prior; await rm(root, { recursive: true, force: true }) }
 })
