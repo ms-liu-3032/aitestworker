@@ -93,6 +93,8 @@ APP_MODEL_SECRET_KEY=
 MINIO_ROOT_USER=replace-with-a-minio-admin-user
 MINIO_ROOT_PASSWORD=replace-with-a-unique-minio-password
 NEO4J_AUTH=neo4j/replace-with-a-unique-neo4j-password
+# Optional JVM heap setting after checking diagnose-resources.sh, e.g. -Xms256m -Xmx2048m
+BACKEND_JAVA_OPTS=
 EOF
 
 cat > "$BUILD_ROOT/generate-env.sh" <<'EOF'
@@ -226,7 +228,7 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       FILE_STORAGE_ROOT: /app/data/files
       TZ: Asia/Shanghai
-      JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Shanghai"
+      JAVA_TOOL_OPTIONS: "-Duser.timezone=Asia/Shanghai ${BACKEND_JAVA_OPTS:-}"
     ports:
       - "${BACKEND_PORT}:8080"
     volumes:
@@ -418,6 +420,31 @@ compose_cmd() {
 cd "$ROOT_DIR"
 compose_cmd ps
 EOF
+
+cat > "$BUILD_ROOT/diagnose-resources.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT_DIR"
+echo "Container memory (live, not host page cache):"
+docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.CPUPerc}}' || true
+echo
+echo "Disk usage by persistent data directory:"
+du -sh data/* 2>/dev/null || true
+du -sh app/backend 2>/dev/null || true
+echo
+echo "Filesystem free space:"
+df -h .
+echo
+echo "Backend process RSS and cgroup memory:"
+if command -v docker >/dev/null 2>&1; then
+  name="$(docker compose ps -q backend 2>/dev/null || true)"
+  if [[ -n "$name" ]]; then
+    docker exec "$name" sh -c 'grep -E "^(VmRSS|VmHWM|VmSize):" /proc/1/status; for path in /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max; do if [ -r "$path" ]; then printf "%s=" "$path"; cat "$path"; fi; done' || true
+  fi
+fi
+EOF
+chmod +x "$BUILD_ROOT/diagnose-resources.sh"
 
 cat > "$BUILD_ROOT/docs/INSTALL.md" <<'EOF'
 # 智能测试平台服务端安装说明

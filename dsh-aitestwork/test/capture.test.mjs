@@ -120,3 +120,29 @@ test('active UI and passive recorder share a page; remote evidence upload can re
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('passive local capture stops without contacting Hub or uploading evidence', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'aitest-capture-local-'))
+  const previous = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (...args) => { calls.push(args); throw new Error('network forbidden') }
+  const binding = { serverUrl: 'https://hub.example', userId: 7, connectionId: 8 }
+  let stopped = false
+  let closed = false
+  const manager = { start: async () => {}, stop: async () => {
+    stopped = true
+    return { events: [{ eventType: 'CLICK' }], networks: [], videoPath: join(root, 'screen.png'),
+      traceFilePath: join(root, 'trace.zip'), screencastPath: null }
+  }, closeProfileContext: async () => { closed = true }, shutdown: async () => {} }
+  const runtime = new CaptureRuntime(manager, join(root, 'pending'), root)
+  try {
+    const start = await runtime.startLocal(binding, 2, 'https://example.test/')
+    const result = await runtime.stopLocal(binding, 2, start.sessionId)
+    assert.equal(result.status, 'LOCAL_ONLY')
+    assert.equal(result.eventCount, 1)
+    assert.equal(result.browserWindowClosed, true)
+    assert.equal(stopped, true)
+    assert.equal(closed, true)
+    assert.equal(calls.length, 0)
+  } finally { globalThis.fetch = previous; await rm(root, { recursive: true, force: true }) }
+})

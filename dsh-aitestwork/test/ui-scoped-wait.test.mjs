@@ -33,7 +33,7 @@ test('real Playwright waits for visitor save before drawer submit', { skip: !bro
   const calls = []
   const mapping = { caseNo: 'TC-001', page: '/', steps: [
     { type: 'click', locator: { by: 'role', value: 'button', name: '请添加访客' } },
-    { type: 'fill', locator: { by: 'placeholder', value: '请输入访客姓名', within: { by: 'css', value: '#drawer' } }, data: '测试访客' },
+    { type: 'fill', locator: { by: 'placeholder', value: '请输入访客姓名', within: { by: 'css', value: '#drawer' } }, data: '${visitorName}' },
     { type: 'fill', locator: { by: 'placeholder', value: '请输入访客手机', within: { by: 'css', value: '#drawer' } }, data: '${phone}' },
     { type: 'click', locator: { by: 'role', value: 'button', name: '确 定', within: { by: 'css', value: '#drawer' } },
       waitForResponse: { path: '/visitor/saveOrUpdate', method: 'POST', status: 200 } },
@@ -55,7 +55,7 @@ test('real Playwright waits for visitor save before drawer submit', { skip: !bro
     const capture = { start: async () => ({ sessionId: 36 }), pageForAutomation: () => page,
       stop: async () => {}, writeLocalReport: async () => '/tmp/report-36.html' }
     const result = await executeAutomationAsset({ serverUrl: 'https://hub.example', agentToken: 'agent' }, capture,
-      18, 6, `http://127.0.0.1:${server.address().port}`, { phone: 'test-phone' })
+      18, 6, `http://127.0.0.1:${server.address().port}`, { phone: 'test-phone', visitorName: '测试访客' })
     assert.equal(result.result, 'PASS', result.failureReason)
     assert.equal(await page.locator('#result').textContent(), '操作成功')
     assert.ok(calls.some(call => call.endsWith('/runs')))

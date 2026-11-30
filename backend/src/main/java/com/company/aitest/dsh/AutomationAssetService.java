@@ -394,11 +394,23 @@ public class AutomationAssetService {
 
     @Transactional
     public Run recordRun(Long projectId, Long assetId, RunInput input, CurrentUser user) {
+        return recordRunInternal(projectId, assetId, input, user, false);
+    }
+
+    /** Local evidence is attested by a separate digest-only record in the same transaction. */
+    @Transactional
+    public Run recordLocalRun(Long projectId, Long assetId, RunInput input, CurrentUser user) {
+        return recordRunInternal(projectId, assetId, input, user, true);
+    }
+
+    private Run recordRunInternal(Long projectId, Long assetId, RunInput input, CurrentUser user,
+                                  boolean localEvidenceAttested) {
         Asset asset = get(projectId, assetId, user);
         if (input == null || input.versionNo() == null
                 || input.durationMs() == null || input.durationMs() < 0 || input.durationMs() > 86_400_000
                 || input.result() == null || !RESULTS.contains(input.result())) throw new BusinessException("运行结果字段无效");
-        if ("UI".equals(asset.assetType()) ? input.evidenceSessionId() == null || input.apiEvidenceId() != null
+        if (localEvidenceAttested ? input.evidenceSessionId() != null || input.apiEvidenceId() != null
+                : "UI".equals(asset.assetType()) ? input.evidenceSessionId() == null || input.apiEvidenceId() != null
                 : input.apiEvidenceId() == null || input.evidenceSessionId() != null)
             throw new BusinessException("运行证据类型与自动化资产类型不匹配");
         if ("API".equals(asset.assetType()) && "LOCATOR_FAILURE".equals(input.result()))
@@ -421,7 +433,17 @@ public class AutomationAssetService {
                 throw new BusinessException("幂等键已用于其他运行结果");
             return run;
         }
-        if ("UI".equals(asset.assetType())) {
+        if (localEvidenceAttested) {
+            Integer attested = jdbc.sql("""
+                    SELECT 1 FROM dsh_local_automation_result WHERE project_id=:projectId
+                      AND asset_id=:assetId AND version_no=:versionNo AND local_run_id=:runId
+                      AND result=:result AND created_by=:userId
+                    """).param("projectId", projectId).param("assetId", assetId)
+                    .param("versionNo", input.versionNo()).param("runId", input.requestKey())
+                    .param("result", input.result()).param("userId", user.id())
+                    .query(Integer.class).optional().orElse(null);
+            if (attested == null) throw new BusinessException("本地结果摘要不存在，不能验证运行");
+        } else if ("UI".equals(asset.assetType())) {
             var capture = captures.run(projectId, input.evidenceSessionId(), user);
             if (!"FINISHED".equals(capture.status()) || captures.evidence(projectId, input.evidenceSessionId(), user).isEmpty())
                 throw new BusinessException("运行必须关联已上传原始证据的完成采集会话");
@@ -780,6 +802,9 @@ public class AutomationAssetService {
         if (asset.caseStale()) throw new BusinessException("用例已有新版本，须重新验证映射后发布");
         if (!"FORMAL".equals(asset.caseKind())) throw new BusinessException("个人草稿映射不能跨项目发布，请先提交正式用例");
         ensurePublishedCaseAvailable(asset);
+        Version frozen = version(projectId, assetId, asset.currentVersion(), user);
+        canonical(frozen.mapping(), asset.caseNo(), asset.assetType());
+        rejectEnvironmentLiterals(frozen.mapping());
         List<Long> existing = jdbc.sql("""
                 SELECT id FROM automation_publication WHERE asset_id = :id AND version_no = :version AND scope = 'REUSABLE'
                 """).param("id", assetId).param("version", asset.currentVersion()).query(Long.class).list();
@@ -1193,6 +1218,17 @@ public class AutomationAssetService {
 
     String canonical(JsonNode mapping, String caseNo) { return canonical(mapping, caseNo, "UI"); }
 
+    private void rejectEnvironmentLiterals(JsonNode node) {
+        if (node.isTextual()) {
+            String value = node.asText();
+            if (!value.contains("${") && (value.matches("(?is).*\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b.*")
+                    || value.matches("(?is).*https?://[^\\s]+.*")
+                    || value.matches("(?s).*\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}\\b.*")
+                    || value.matches("(?s).*\\b1[3-9][0-9]{9}\\b.*")))
+                throw new BusinessException("复用映射包含环境地址、账号或测试数据字面值；请改为运行时参数后重新验证");
+        } else if (node.isContainerNode()) node.forEach(this::rejectEnvironmentLiterals);
+    }
+
     String canonical(JsonNode mapping, String caseNo, String type) {
         if (mapping == null || !mapping.isObject()) throw new BusinessException("执行映射必须是 JSON 对象");
         if (caseNo == null || caseNo.isBlank()) throw new BusinessException("归属用例缺少编号");
@@ -1328,6 +1364,9 @@ public class AutomationAssetService {
                         && stepIndex == uiCoverage.path("fieldStepIndex").asInt(-1) && "".equals(data);
                 if (data == null || !negativeClear && data.isBlank() || data.length() > 1000)
                     throw new BusinessException("输入步骤须使用 data，不能使用 value，且数据不能为空或过长");
+                if (Set.of("fill", "select").contains(text(step, "type")) && !negativeClear
+                        && !data.matches("\\$\\{[A-Za-z][A-Za-z0-9_]*}"))
+                    throw new BusinessException("UI 填写和选择数据只能引用 ${参数名}，每次运行通过 params 注入");
                 if (data.matches("1[3-9]\\d{9}")) throw new BusinessException("真实格式手机号须改为运行时受控测试数据参数");
             }
         }
@@ -1373,7 +1412,7 @@ public class AutomationAssetService {
                 throw new BusinessException("规则覆盖映射须引用可观察断言");
         }
         if (mapping.has("assetVersion") || mapping.has("healCount") || mapping.has("verified") || mapping.has("healedAt"))
-            throw new BusinessException("版本、验证状态和自愈次数由 AITestWork 管理，不得由模型填写");
+            throw new BusinessException("版本、验证状态和自愈次数由 Hub 管理，不得由模型填写");
         String json = json(mapping);
         if (json.length() > 100000) throw new BusinessException("执行映射最多 100000 字");
         return json;
@@ -1464,7 +1503,7 @@ public class AutomationAssetService {
                 throw new BusinessException("HTTP 状态断言须为 100-599 整数");
         }
         if (mapping.has("assetVersion") || mapping.has("healCount") || mapping.has("verified") || mapping.has("healedAt"))
-            throw new BusinessException("版本、验证状态和自愈次数由 AITestWork 管理");
+            throw new BusinessException("版本、验证状态和自愈次数由 Hub 管理");
         String json = json(mapping);
         if (json.length() > 100_000) throw new BusinessException("接口映射最多 100000 字");
         return json;

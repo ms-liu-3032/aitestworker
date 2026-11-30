@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { executeApiAutomationAsset, validateApiMapping } from '../dist/api-automation.js'
 
 test('API mapping rejects unsupported methods and invalid assertion indices before network execution', () => {
@@ -66,10 +66,9 @@ test('local API runner passes chained requests and stores redacted evidence with
     const result = await executeApiAutomationAsset(binding, 18, 5, targetUrl, {}, 1, reportRoot)
     assert.equal(result.status, 'RECORDED')
     assert.equal(result.result, 'PASS')
-    assert.match(result.reportPath, /\/reports\/api\/18\/5\/[^/]+\.html$/)
-    const report = await readFile(result.reportPath, 'utf8')
-    assert.match(report, /接口自动化测试报告/)
-    assert.match(report, /无浏览器截图/)
+    assert.match(result.reportPath, /\/reports\/api\/18\/5\/[^/]+\.pdf$/)
+    const report = await readFile(result.reportPath)
+    assert.equal(report.subarray(0, 4).toString(), '%PDF')
     assert.equal((await stat(result.reportPath)).mode & 0o777, 0o600)
     assert.equal(report.includes('local-password-secret'), false)
     assert.equal(report.includes('local-session-secret'), false)
@@ -115,7 +114,7 @@ test('failed API assertion is recorded as failure rather than PASS', async () =>
     assert.equal(saved[0].result, 'ASSERTION_FAILURE')
     assert.equal(saved[0].evidence.assertions[0].passed, false)
     assert.equal(saved[1].result, 'ASSERTION_FAILURE')
-    assert.match(await readFile(result.reportPath, 'utf8'), /断言不符/)
+    assert.equal((await readFile(result.reportPath)).subarray(0, 4).toString(), '%PDF')
   } finally {
     globalThis.fetch = originalFetch
     if (originalSecret === undefined) delete process.env.AITESTWORK_API_SECRET_LOGIN_PASS
@@ -125,7 +124,7 @@ test('failed API assertion is recorded as failure rather than PASS', async () =>
   }
 })
 
-test('API execution still writes an honest local report when AITestWork writeback is pending', async () => {
+test('API execution still writes an honest local report when Hub writeback is pending', async () => {
   const { server, targetUrl } = await fixture()
   const reportRoot = await mkdtemp(join(tmpdir(), 'aitest-api-report-'))
   const originalFetch = globalThis.fetch
@@ -146,11 +145,44 @@ test('API execution still writes an honest local report when AITestWork writebac
       const result = await executeApiAutomationAsset(binding, 18, 5, targetUrl, {}, 1, reportRoot)
       assert.equal(result.status, failedPath === '/api-evidence' ? 'EVIDENCE_PENDING' : 'RUN_WRITE_PENDING')
       assert.equal(result.result, 'PASS')
-      assert.match(await readFile(result.reportPath, 'utf8'),
-        new RegExp(failedPath === '/api-evidence' ? '证据待上传' : '结果待回写'))
+      assert.equal((await readFile(result.reportPath)).subarray(0, 4).toString(), '%PDF')
     }
   } finally {
     globalThis.fetch = originalFetch
+    await new Promise(resolve => server.close(resolve))
+    await rm(reportRoot, { recursive: true, force: true })
+  }
+})
+
+test('local-only API execution keeps evidence on disk and never posts raw evidence', async () => {
+  const { server, targetUrl } = await fixture()
+  const reportRoot = await mkdtemp(join(tmpdir(), 'aitest-api-local-'))
+  const previous = globalThis.fetch
+  const posted = []
+  globalThis.fetch = async (url, options = {}) => {
+    if (!String(url).startsWith(binding.serverUrl)) return previous(url, options)
+    const path = new URL(url).pathname
+    if (options.method === 'POST') posted.push(path)
+    const data = path.endsWith('/automation-assets/5')
+      ? { id: 5, assetType: 'API', status: 'DRAFT', reviewStatus: 'PENDING', currentVersion: 1, latestVersion: 1 }
+      : path.endsWith('/versions/1') ? { versionNo: 1, status: 'DRAFT', mapping: {
+        caseNo: 'TC-LOCAL', steps: [{ method: 'GET', path: '/login' }],
+        assertions: [{ stepIndex: 0, target: 'STATUS', operator: 'EQ', expected: 200 }],
+      } } : null
+    if (data === null) throw new Error(`unexpected ${path}`)
+    return Response.json({ success: true, data })
+  }
+  try {
+    const run = await executeApiAutomationAsset(binding, 18, 5, targetUrl, {}, 1,
+      reportRoot, undefined, '本地接口测试', true)
+    assert.equal(run.status, 'LOCAL_ONLY')
+    assert.equal(run.result, 'PASS')
+    assert.equal(posted.length, 0)
+    assert.equal((await stat(run.evidence.apiEvidencePath)).isFile(), true)
+    assert.equal((await readFile(run.reportPath)).subarray(0, 4).toString(), '%PDF')
+    await rm(dirname(run.evidence.apiEvidencePath), { recursive: true, force: true })
+  } finally {
+    globalThis.fetch = previous
     await new Promise(resolve => server.close(resolve))
     await rm(reportRoot, { recursive: true, force: true })
   }

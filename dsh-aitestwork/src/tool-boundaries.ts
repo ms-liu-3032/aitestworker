@@ -9,6 +9,8 @@ export const TOOL_BOUNDARIES: Record<string, ToolBoundary> = {
   aitestwork_prepare_case_design: 'HOST_APPROVAL',
   aitestwork_run_api_asset: 'HOST_APPROVAL',
   aitestwork_run_auto_asset: 'HOST_APPROVAL',
+  aitestwork_run_project_automation: 'HOST_APPROVAL',
+  aitestwork_resume_project_automation: 'HOST_APPROVAL',
   aitestwork_run_local_ui: 'HOST_APPROVAL',
   // RUNNER_EVIDENCE
   aitestwork_attach_ui_rule_runs: 'RUNNER_EVIDENCE',
@@ -17,11 +19,8 @@ export const TOOL_BOUNDARIES: Record<string, ToolBoundary> = {
   aitestwork_local_coverage_attach: 'RUNNER_EVIDENCE',
   aitestwork_local_log_assert_contains: 'RUNNER_EVIDENCE',
   aitestwork_local_log_checkpoint: 'RUNNER_EVIDENCE',
-  aitestwork_record_api_evidence: 'RUNNER_EVIDENCE',
-  aitestwork_record_auto_run: 'RUNNER_EVIDENCE',
   // BACKEND_ROUTE
   aitestwork_add_ui_rule_check: 'BACKEND_ROUTE',
-  aitestwork_adopt_reusable_automation: 'BACKEND_ROUTE',
   aitestwork_copy_ui_asset_version: 'BACKEND_ROUTE',
   aitestwork_create_auto_asset: 'BACKEND_ROUTE',
   aitestwork_create_project: 'BACKEND_ROUTE',
@@ -63,6 +62,8 @@ export const TOOL_BOUNDARIES: Record<string, ToolBoundary> = {
   // READ_ONLY
   aitestwork_find_auto_asset_candidates: 'READ_ONLY',
   aitestwork_find_navigation_anchors: 'READ_ONLY',
+  aitestwork_prepare_auto_execution: 'READ_ONLY',
+  aitestwork_adopt_reusable_automation: 'BACKEND_ROUTE',
   aitestwork_get_api_evidence: 'READ_ONLY',
   aitestwork_get_automation_workflow: 'READ_ONLY',
   aitestwork_finalize_automation_workflow: 'RUNNER_EVIDENCE',
@@ -80,7 +81,6 @@ export const TOOL_BOUNDARIES: Record<string, ToolBoundary> = {
   aitestwork_get_my_style: 'READ_ONLY',
   aitestwork_get_project_context: 'READ_ONLY',
   aitestwork_get_reusable_automation: 'READ_ONLY',
-  aitestwork_prepare_auto_execution: 'READ_ONLY',
   aitestwork_get_test_case_detail: 'READ_ONLY',
   aitestwork_get_test_cases: 'READ_ONLY',
   aitestwork_get_tom_context: 'READ_ONLY',

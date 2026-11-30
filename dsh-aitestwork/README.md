@@ -1,8 +1,8 @@
 # AITestWork for DeepSeek Harness
 
-本机 DSH 插件可独立设计用例并用 Playwright 执行 UI 自动化；需要跨设备资产时，也可连接远程 AITestWork 原有后端。DSH 负责推理、测试设计和执行；AITestWork 提供项目、TOM、Wiki、正式用例、草稿、自动化资产、权限和证据服务。原 Web 页面与功能继续保留；插件不启动第二套后端。
+本机 DSH 插件可独立设计用例并用 Playwright 执行 UI/API 自动化；连接远程 AITestWork 后读取项目、TOM、Wiki、正式用例、草稿和自动化资产。原 Web 页面继续保留，插件不启动第二套后端。截图、trace、录屏和 PDF 留在本机，后端只接收运行结果与文件摘要。
 
-当前插件版本为 `0.1.72`。本地 UI/API 执行完成后会更新并打开同一个本地报告首页；每条用例仍保留单独的 HTML 报告、截图与原始证据。报告显示用例执行结果，项目级规则覆盖仍以对应的覆盖检查结果为准。UI 映射在没有可观察重置状态时可使用 `{ "type": "wait", "timeoutMs": 500 }` 固定等待，单步 100–30000 毫秒、整份映射累计最多 60000 毫秒；等待后仍需断言。UI 映射可选 `navigation={entryPage,steps,arrival}`，将真实入口路径和功能步骤分开保存；执行时先验证导航到达目标页，旧映射仍可直接从 `page` 运行。
+当前插件版本为 `0.1.76`。全项目任务使用 `aitestwork_run_project_automation` 自动锁定目标并生成本地汇总 PDF；单条 UI/API 用例也生成 PDF。映射只保存操作和断言，环境地址、账号与测试数据在每次运行时注入。UI 映射支持有界 `wait`、`scroll`、`drag` 和可选的 `navigation={entryPage,steps,arrival}`。
 
 ## 跨项目自动化复用
 
@@ -32,15 +32,15 @@
 
 ## 使用
 
-UI/API 资产运行先建立固定流程任务：分页召回项目及复用资产、为 UI 快照已审核的系统/项目规则、选择复用或新建分支，再执行并核对原始证据、运行记录和本地报告。可先用 `aitestwork_begin_automation_workflow` 得到 `workflowId` 与 UI `coverageTaskId`，完成规则适用性和覆盖清单确认后将该 ID 传给执行工具；直接执行时插件自动建任务。`aitestwork_get_automation_workflow` 可查看各节点，证据恢复或规则确认后用 `aitestwork_finalize_automation_workflow` 复核。单用例 PASS 但规则覆盖未确认、证据未回写或报告缺失时，流程结论为 `INCOMPLETE`。流程状态保存在本机 `~/.dsh/aitestwork-workflows/`；Work 仍保存正式规则、覆盖任务、资产和运行证据。此流程约束本插件的运行入口，同机凭据绕过插件直调后端不受此门禁控制。
+UI/API 自动化按“资产召回 → 审核规则快照 → 复用分支 → 本机执行 → 本机证据与 PDF → 结果摘要回写 → 结论”运行。全项目任务用 `aitestwork_run_project_automation`；单条任务可先用 `aitestwork_begin_automation_workflow`，中断后用任务 ID 查询和复核。只有本地证据、报告、结果回写和适用规则覆盖全部满足时才报告整轮完成。后端保留资产与结果记录，不接收原始文件。
 
 批量运行用 `aitestwork_begin_automation_suite` 固定 1–100 个不同资产 ID，返回每条 `workflowId`；有隔离条件的用例可交给 DSH 子 Agent，并把该 ID 传给执行工具。结束时 `aitestwork_finalize_automation_suite` 会逐项复核，返回 `expected`、`completed` 和 `missingAssetIds`；缺项不算通过。`aitestwork_get_automation_suite` 可在新会话里按 `suiteId` 找到尚未执行的资产。
 
 1. 在 DSH 插件页添加 `.tgz`，重启并确认插件已启用。
 2. 不连接 AITestWork 时，直接说“按这份需求先列测试点，再设计独立用例并保存在本机”。本地设计有唯一 ID 和版本，保存在 `~/.dsh/aitestwork-local/designs/`。继续说“给这条用例建立 Playwright 映射并执行”，报告、截图、trace 和录屏只保存在本机，结果标记 `LOCAL_ONLY`。
-3. 需要项目 TOM、Wiki、正式用例或证据回写时，在 AITestWork Web 登录生成一次性绑定码，复制完整绑定命令到 DSH。模型 API Key 与 AITestWork 连接凭据分别由 DSH 和 AITestWork 管理。
+3. 需要项目 TOM、Wiki、正式用例或运行结果回写时，在 AITestWork Web 登录生成一次性绑定码，复制完整绑定命令到 DSH。模型 API Key 与 AITestWork 连接凭据分别由 DSH 和 AITestWork 管理。
 4. 绑定后直接用自然语言创建项目、分析需求、生成测试点和用例、执行 UI/API 自动化或查看证据。插件会读取 AITestWork 的项目资产与规则，写入个人草稿前调用校验；正式用例仍由人在 AITestWork 审核。
-5. 每次 UI/API 自动化执行后，工具结果显示执行状态和本地 HTML 报告路径。仅在联机模式下，执行证据才按采集会话上传 AITestWork。
+5. 每次 UI/API 自动化执行后，工具结果显示执行状态和本地 PDF 报告路径。无论是否连接后台，原始证据均留在本机；联机时只上传结果字段和文件摘要。
 
 Skill 只规定跨业务的测试方法与来源使用顺序。具体菜单、接口路径、定位器、测试数据和断言保存在本地设计或当前项目的自动化资产中，不写进 Skill。本地模式仅依据本轮需求与实测页面，不能声称读取 AITestWork 规则或通过 AITestWork 审核。定位失败时只修复定位，不擅自更改断言。
 

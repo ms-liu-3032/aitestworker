@@ -87,6 +87,12 @@ export function validateLocalMapping(mapping: Mapping): void {
     }
     if (!['click', 'fill', 'press', 'select', 'check', 'uncheck', 'waitFor', 'scroll', 'drag'].includes(step.type)
         || !step.locator || typeof step.locator !== 'object') throw new Error('本地 UI 映射步骤无效')
+    if (step.type === 'fill' || step.type === 'select') {
+      const negativeClear = step.type === 'fill' && mapping.uiCoverage?.role === 'NEGATIVE'
+        && mapping.uiCoverage.fieldStepIndex === mapping.steps.indexOf(step) && step.data === ''
+      if (!negativeClear && (typeof step.data !== 'string' || !/^\$\{[A-Za-z][A-Za-z0-9_]*\}$/.test(step.data)))
+        throw new Error('填写和选择数据须使用 ${参数名}，由每次运行的 params 注入')
+    }
     if (step.type === 'scroll' && (typeof step.deltaY !== 'number' || !Number.isInteger(step.deltaY) || step.deltaY === 0
         || Math.abs(step.deltaY) > 2000 || !Number.isInteger(step.deltaX ?? 0)
         || Math.abs(step.deltaX ?? 0) > 2000 || !Number.isInteger(step.repeat ?? 1)

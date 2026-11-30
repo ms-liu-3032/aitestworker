@@ -473,7 +473,7 @@ export default function AutomationAssets() {
       <h3 className="mb-2 mt-5 text-sm font-semibold">最近运行</h3>
       {runs.length === 0 ? <p className="text-sm text-gray-500">暂无运行记录</p> : <div className="space-y-2">{runs.map(run => <div key={run.id} className="rounded border p-3 text-sm">
         <span className="font-medium">#{run.id} · v{run.versionNo} · {run.result}</span>
-        <span className="ml-3 text-gray-500">{run.durationMs} ms · {run.evidenceSessionId ? `浏览器证据会话 #${run.evidenceSessionId}` : `接口证据 #${run.apiEvidenceId}`}</span>
+        <span className="ml-3 text-gray-500">{run.durationMs} ms · {run.evidenceSessionId ? `浏览器证据会话 #${run.evidenceSessionId}` : run.apiEvidenceId ? `接口证据 #${run.apiEvidenceId}` : '结果已记录；原始证据与 PDF 仅在执行者本机'}</span>
         {run.apiEvidenceId && <button onClick={() => showApiEvidence(selected.id, run.apiEvidenceId!)} className="ml-3 text-blue-700 hover:underline">查看接口证据</button>}
         {!!run.logEvidence?.length && <details className="mt-2"><summary>日志断言：{run.logEvidence.filter(item => item.result === 'PASS').length}/{run.logEvidence.length} 通过</summary>
           {run.logEvidence.map(item => <div key={item.ruleId} className="mt-1 text-sm"><strong>{item.ruleId}</strong> · {item.serviceName || '服务未确认'} · {item.result}

@@ -75,17 +75,14 @@ test('instance change during action and correlation failure yield inconclusive r
   }
 })
 
-test('complete platform URL preserves arbitrary prefix, supports another host and never adds a login route', async t => {
+test('same environment requires explicit admin URL and rejects origin switching', async t => {
   const { runtime } = await fixture(t)
-  runtime.configure('https://logs.example/custom/monitor/', 'https://logs.example/custom/sign-in')
-  runtime.useTarget('https://app.example/testing/')
-  assert.equal(runtime.baseUrl, 'https://logs.example/custom/monitor')
-  assert.throws(() => runtime.configure('https://logs.example/other/'), /PLATFORM_CHANGED/)
-  assert.throws(() => runtime.useTarget('https://other.example/'), /ENVIRONMENT_CHANGED/)
+  runtime.useTarget('https://alpha.example/vsk/main/')
+  assert.equal(runtime.baseUrl, undefined)
+  assert.throws(() => runtime.useTarget('https://beta.example/vsk/main/'), /ENVIRONMENT_CHANGED/)
   await runtime.close()
-  runtime.configure('https://new.example/arbitrary/')
-  assert.equal(runtime.baseUrl, 'https://new.example/arbitrary')
-  assert.throws(() => runtime.configure('https://user:password@new.example/'), /INVALID_PLATFORM_URL/)
+  runtime.useTarget('https://beta.example/vsk/main/')
+  assert.equal(runtime.baseUrl, undefined)
 })
 
 test('API run merges log outcome, preserves retry payload, and prevents mutation if preflight is unavailable', async t => {
@@ -114,7 +111,7 @@ test('API run merges log outcome, preserves retry payload, and prevents mutation
     assert.equal(actions, mode === 'denied' ? 0 : 1)
     assert.equal(saved[1].logEvidence[0].result, mode === 'missing' ? 'FAIL' : mode === 'denied' ? 'INCONCLUSIVE' : 'PASS')
     assert.doesNotMatch(JSON.stringify(saved), /trace-123|matchedLine"|password/)
-    assert.match(await readFile(result.reportPath, 'utf8'), /日志断言/)
+    assert.equal((await readFile(result.reportPath)).subarray(0, 4).toString(), '%PDF')
     if (mode === 'pending') { assert.equal(result.status, 'RUN_WRITE_PENDING'); assert.equal(result.runPayload.logEvidence[0].result, 'PASS') }
   }
 })

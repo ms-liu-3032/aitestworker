@@ -22,18 +22,22 @@ whenToUse: 用户要求本地测试，或基于 AITestWork 项目需求、知识
 
 本地 UI 任务同样先用 `aitestwork_local_coverage_start` 建立规则快照，逐条用 `aitestwork_local_coverage_decide` 判适用性，适用规则用 `aitestwork_local_coverage_add_check` 列出场景和来源。用户在 DSH 宿主审批 `aitestwork_local_coverage_confirm` 的完整清单后，运行相应映射并用 `aitestwork_local_coverage_attach` 关联真实采集会话。完成前调用 `aitestwork_local_coverage_result`，其 `verdict.result` 未达到 `PASS` 时不得报告整轮完成。新增通用规则可在清单确认前用 `aitestwork_local_coverage_add_rule` 纳入本轮；不能删去未知规则或用单条 PASS 代替全部规则。
 
+## 本地证据与结果边界
+
+UI/API 自动化统一先用 `aitestwork_run_project_automation` 锁定并执行全量范围；单条才用 `aitestwork_run_auto_asset` 或 `aitestwork_run_api_asset`。截图、trace、录屏、脱敏 API 证据和 PDF 都存本机；AITestWork 后端只保存资产及运行结果、耗时和本地文件 SHA-256 摘要。不得调用上传原始证据的旧工具来完成新自动化流程。结果摘要写入失败时报告未完成，不能重跑已经造成业务副作用的步骤；用同一本地运行 ID 幂等重试摘要。
+
 ## 全量任务编排
 
 AITestWork UI 自动化任务先调用 `aitestwork_get_ui_execution_rules` 与 `aitestwork_start_ui_coverage`，取得系统和项目已生效规则快照；逐条调用 `aitestwork_decide_ui_rule` 标明 `APPLICABLE`、`NOT_APPLICABLE` 或 `UNKNOWN`，写明来源依据。对每条适用规则，从需求、已审核 Wiki/TOM 和实际页面核对场景，通过 `aitestwork_add_ui_rule_check` 逐项登记唯一标识、页面和依据。未经核实的规则或场景保留 `UNKNOWN`，不得删去凑全绿。使用者可在 DSH 宿主审批 `aitestwork_confirm_ui_coverage` 展示的完整清单；超过 20 项在 AITestWork Web 完整审核。清单确认后才能关联运行证据，Agent 不能自行确认。
 
-`FIELD_PAIR` 规则（包括必填项）每项分别执行有效输入基线和“其他条件有效、只清空这一项”的独立场景。映射用 `uiCoverage` 标明 `ruleCode`、`fieldKey`、`role`（`POSITIVE`/`NEGATIVE`）、`fieldStepIndex`、`submitStepIndex`；反向映射另标 `errorAssertionIndex` 与 `noSuccessAssertionIndex`，后一断言须 `state: hidden`。`RUN_ASSERTION` 规则至少有一条真实运行和可观察断言，映射用 `ruleCoverage` 标明 `ruleCode`、`subjectKey` 与 `assertionIndex`。运行结果真实 PASS 且原始证据已回写后，调用 `aitestwork_attach_ui_rule_runs` 关联对应运行 ID。需要新增跨业务规则时通过 `aitestwork_propose_ui_execution_rule` 提出候选，Web 审核后进入后续任务；不能把项目业务选择器写进 Skill。
+`FIELD_PAIR` 规则（包括必填项）每项分别执行有效输入基线和“其他条件有效、只清空这一项”的独立场景。映射用 `uiCoverage` 标明 `ruleCode`、`fieldKey`、`role`（`POSITIVE`/`NEGATIVE`）、`fieldStepIndex`、`submitStepIndex`；反向映射另标 `errorAssertionIndex` 与 `noSuccessAssertionIndex`，后一断言须 `state: hidden`。`RUN_ASSERTION` 规则至少有一条真实运行和可观察断言，映射用 `ruleCoverage` 标明 `ruleCode`、`subjectKey` 与 `assertionIndex`。运行结果真实 PASS 且原始证据已在本机保存后，按本地覆盖任务关联结果；旧服务端覆盖接口需要远程证据时不用于本地证据流程。原有流程需继续使用时才调用 `aitestwork_attach_ui_rule_runs` 关联对应运行 ID。需要新增跨业务规则时通过 `aitestwork_propose_ui_execution_rule` 提出候选，Web 审核后进入后续任务；不能把项目业务选择器写进 Skill。
 
-完成前调用 `aitestwork_get_ui_coverage`，只有服务端返回 `result=PASS` 才能说“本轮已确认的 UI 规则和场景覆盖完成”。单条用例 PASS 只能称单条通过；规则适用性未定、场景未知、运行缺失、证据未上传、服务不可用时报告未完成。模型自行填写的清单不是完整性证明，项目负责人须在 Web 核对并确认。
+完成前调用 `aitestwork_get_ui_coverage`，只有服务端返回 `result=PASS` 才能说“本轮已确认的 UI 规则和场景覆盖完成”。单条用例 PASS 只能称单条通过；规则适用性未定、场景未知、运行缺失、本地证据缺失、结果摘要未回写、服务不可用时报告未完成。模型自行填写的清单不是完整性证明，项目负责人须在 Web 核对并确认。
 
 用户已明确授权本插件在需要时自动编排，不必每次重复“workflow”关键词。
-用户已明确授权本插件在需要时自动编排，不必每次重复“workflow”关键词。收到任务先理解完整范围，评估目标数量、依赖、预计耗时、当前轮可用工具、浏览器/账号/测试数据隔离及证据成本；能够在当前轮完整完成就直接执行。预计不能完整完成时，再自行决定拆分几组、每组多少项和安全并发数，不能按固定用例数量机械拆分。父 Agent 始终对完整结果负责：列出本轮全部目标用例的唯一 ID、资产版本、类型、前置和预期结果，去重并固定 `expectedIds`，不要边跑边把范围悄悄缩小。先做一次权限、目标环境、账号、测试数据、证据上传和浏览器可用性预检。设计/映射检查可按互不依赖的业务域分给子 Agent；每个子 Agent 只处理分到的 ID，必须返回逐项结构化结果和来源/证据，不能只回“完成”。
+用户已明确授权本插件在需要时自动编排，不必每次重复“workflow”关键词。收到任务先理解完整范围，评估目标数量、依赖、预计耗时、当前轮可用工具、浏览器/账号/测试数据隔离及证据成本；能够在当前轮完整完成就直接执行。预计不能完整完成时，再自行决定拆分几组、每组多少项和安全并发数，不能按固定用例数量机械拆分。父 Agent 始终对完整结果负责：列出本轮全部目标用例的唯一 ID、资产版本、类型、前置和预期结果，去重并固定 `expectedIds`，不要边跑边把范围悄悄缩小。先做一次权限、目标环境、账号、测试数据、本地证据存储和浏览器可用性预检。设计/映射检查可按互不依赖的业务域分给子 Agent；每个子 Agent 只处理分到的 ID，必须返回逐项结构化结果和来源/证据，不能只回“完成”。
 
-评估认为需要多 Agent 才能完成时，使用 DSH 内置 `workflow` 编排互不依赖的组。父 Agent 在脚本 `args` 中传完整清单，使用自行评估的有界并发与结构化 schema，等待各组完成；子 Agent 能看到的工具与凭据须在预检时确认。UI 用例只有在浏览器上下文、登录身份和测试数据确实隔离时才并发；同一账号、同一采集会话或会相互改动的数据必须串行。每条 UI/API 用例仍调用现有执行工具，独立产生 run、原始证据和本地报告；workflow 返回的文字不代替运行记录。首次验证、失败修复、证据上传和 AITestWork 审核仍遵守各自现有规则。
+评估认为需要多 Agent 才能完成时，使用 DSH 内置 `workflow` 编排互不依赖的组。父 Agent 在脚本 `args` 中传完整清单，使用自行评估的有界并发与结构化 schema，等待各组完成；子 Agent 能看到的工具与凭据须在预检时确认。UI 用例只有在浏览器上下文、登录身份和测试数据确实隔离时才并发；同一账号、同一采集会话或会相互改动的数据必须串行。每条 UI/API 用例仍调用现有执行工具，独立产生 run、原始证据和本地报告；workflow 返回的文字不代替运行记录。首次验证、失败修复、本地证据校验、结果摘要回写和 AITestWork 审核仍遵守各自现有规则。
 
 DSH `workflow` 的 `agent({ schema })` 只接受受限 JSON Schema：根为 `type: 'object'`，各字段的 `type` 必须是单个字符串，不能写 `type: ['string', 'null']`、`type: ['integer', 'null']` 或 `nullable`。可缺省的 `failureStepIndex`、`failureReason`、`reportPath` 等字段不要列入 `required`；有值才返回，空值直接省略。子 Agent 结果保持扁平：每项至少返回唯一 ID、资产版本、执行状态；失败步骤、原因和报告路径作为可选字段。创建 workflow 前先检查整棵 schema，避免一条不支持的字段让所有子 Agent 在启动前失败。若出现 `schema is outside the supported subset` 且显示 0 个成员启动，修正 schema 后只重跑未启动的组；若已有成员启动，先查询和核对已落库的草稿、资产、运行与证据，再续跑缺少的 ID，不重新创建整批。
 
@@ -47,7 +51,7 @@ DSH `workflow` 的 `agent({ schema })` 只接受受限 JSON Schema：根为 `typ
 
 ## 自动化资产与自愈
 
-Work UI/API 自动化采用固定节点链：资产召回 → 已审核规则快照 → 复用或新建分支 → 执行 → 原始证据回写 → 本地报告 → 整轮结论。已有资产先调用 `aitestwork_begin_automation_workflow`，无需用户提供关键词；插件从归属用例标题、模块和编号检索并分页取尽候选。若有相关旧映射，必须复用本项目映射或采用已发布版本；候选检索失败、范围截断或规则快照失败时不执行。取得 `workflowId` 和 UI `coverageTaskId` 后，逐条判定本轮快照规则、补齐场景和证据；规则适用性须由人确认。执行工具携带 `workflowId`；遗漏时插件会自动建立任务，但不能把未确认规则的单条 PASS 说成整轮 PASS。执行后读取 `workflowResult`、`reportPath` 和各节点；中断或人工确认后用 `aitestwork_finalize_automation_workflow` 复核，`INCOMPLETE/BLOCKED/FAIL` 均不得汇报全量通过。任务节点落盘，可用 `aitestwork_get_automation_workflow` 查看失败位置。DSH 内置 `workflow` 仅用于并行分工，不替代此业务流程的资产、规则和证据检查。
+Work UI/API 自动化采用固定节点链：资产召回 → 已审核规则快照 → 复用或新建分支 → 执行 → 本地原始证据 → 本地报告 → 结果摘要回写 → 整轮结论。已有资产先调用 `aitestwork_begin_automation_workflow`，无需用户提供关键词；插件从归属用例标题、模块和编号检索并分页取尽候选。若有相关旧映射，必须复用本项目映射或采用已发布版本；候选检索失败、范围截断或规则快照失败时不执行。取得 `workflowId` 和 UI `coverageTaskId` 后，逐条判定本轮快照规则、补齐场景和证据；规则适用性须由人确认。执行工具携带 `workflowId`；遗漏时插件会自动建立任务，但不能把未确认规则的单条 PASS 说成整轮 PASS。执行后读取 `workflowResult`、`reportPath` 和各节点；中断或人工确认后用 `aitestwork_finalize_automation_workflow` 复核，`INCOMPLETE/BLOCKED/FAIL` 均不得汇报全量通过。任务节点落盘，可用 `aitestwork_get_automation_workflow` 查看失败位置。DSH 内置 `workflow` 仅用于并行分工，不替代此业务流程的资产、规则和证据检查。
 
 多资产任务先锁定全部资产 ID，用 `aitestwork_begin_automation_suite` 建立套件，取得每条 `workflowId`；按浏览器、账号和测试数据是否隔离决定并发或串行。每条运行将对应 `workflowId` 传入执行工具。子 Agent 返回时用 `aitestwork_finalize_automation_suite` 核对固定清单、证据、报告和规则判定，`missingAssetIds` 不为空就只续做缺项；不能用子 Agent 的文字汇总代替套件 PASS。
 

@@ -18,8 +18,39 @@ class AutomationAssetBatchPublishIntegrationTest {
     @Autowired AutomationAssetPromotionService promotions;
     @Autowired com.company.aitest.generation.session.GenerationCaseLibraryService caseLibrary;
     @Autowired DshWorkSessionService sessions;
+    @Autowired DshLocalAutomationResultService localResults;
     @Autowired com.company.aitest.review.AssetReviewInboxQuery reviewInbox;
     @Autowired JdbcClient jdbc;
+
+    @Test
+    void localResultMetadataVerifiesAssetWithoutUploadingEvidence() {
+        CurrentUser owner = new CurrentUser(1L, "local-run-owner", "ADMIN");
+        jdbc.sql("INSERT INTO project(project_name, status, created_at, updated_at) VALUES ('本地结果测试', 'ACTIVE', NOW(), NOW())")
+                .update();
+        long projectId = lastId();
+        long assetId = personalAsset(projectId, "LOCAL-RUN-1", "DRAFT");
+        try {
+            String key = java.util.UUID.randomUUID().toString();
+            var input = new DshLocalAutomationResultService.Input(1, key, "PASS", 120,
+                    "a".repeat(64), "b".repeat(64), "c".repeat(64));
+            var saved = localResults.record(projectId, assetId, input, owner);
+            assertEquals(saved.id(), localResults.record(projectId, assetId, input, owner).id());
+            assertEquals("VERIFIED", assets.get(projectId, assetId, owner).status());
+            assertEquals(saved.runId(), assets.runs(projectId, assetId, owner).get(0).id());
+            assertEquals(null, assets.runs(projectId, assetId, owner).get(0).evidenceSessionId());
+            assertEquals(null, assets.runs(projectId, assetId, owner).get(0).apiEvidenceId());
+            assertThrows(BusinessException.class, () -> localResults.record(projectId, assetId,
+                    new DshLocalAutomationResultService.Input(1, key, "FAIL", 120,
+                            "a".repeat(64), null, null), owner));
+        } finally {
+            jdbc.sql("DELETE FROM automation_run WHERE asset_id=:id").param("id", assetId).update();
+            jdbc.sql("DELETE FROM dsh_local_automation_result WHERE asset_id=:id").param("id", assetId).update();
+            jdbc.sql("DELETE FROM automation_asset_version WHERE asset_id=:id").param("id", assetId).update();
+            jdbc.sql("DELETE FROM automation_asset WHERE id=:id").param("id", assetId).update();
+            jdbc.sql("DELETE FROM test_case_draft WHERE project_id=:id").param("id", projectId).update();
+            jdbc.sql("DELETE FROM project WHERE id=:id").param("id", projectId).update();
+        }
+    }
 
     @Test
     void personalDraftsCanBePromotedInOneBatchWithoutLosingVerifiedMapping() {

@@ -73,14 +73,14 @@ export class LocalCoverageStore {
     return join(this.root, 'coverage', `${id}.json`)
   }
 
-  async start(targetOrigin: string): Promise<LocalCoverageTask> {
+  async start(targetOrigin: string, reviewedRules: { code: string; title: string; kind: CheckKind }[] = DEFAULT_UI_RULES): Promise<LocalCoverageTask> {
     let url: URL
     try { url = new URL(targetOrigin) } catch { throw new Error('目标站点地址无效') }
     if (!['http:', 'https:'].includes(url.protocol) || url.origin !== targetOrigin || url.username || url.password)
       throw new Error('目标站点须为 HTTP/HTTPS 根地址')
     const now = new Date().toISOString()
     const task: LocalCoverageTask = { id: randomUUID(), targetOrigin, createdAt: now, updatedAt: now,
-      rules: DEFAULT_UI_RULES.map(rule => ({ ...rule, applicability: 'UNKNOWN' })), items: [] }
+      rules: reviewedRules.map(rule => ({ ...rule, applicability: 'UNKNOWN' })), items: [] }
     await this.write(task)
     return task
   }

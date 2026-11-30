@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { mkdir, writeFile } from 'node:fs/promises'
 import type { Binding } from './client.js'
 import { callApi, projectPath } from './client.js'
 import { writeLocalApiAutomationReport } from './report.js'
@@ -118,7 +119,8 @@ function safePath(template: string): string {
 /** Runs a stored API mapping locally. No model call and no browser session are involved. */
 export async function executeApiAutomationAsset(binding: Binding, projectId: number, assetId: number,
   targetUrl: string, params: Record<string, string> = {}, requestedVersion?: number,
-  reportRoot = join(homedir(), '.dsh', 'aitestwork-capture'), adminLogs?: AdminLogRuntime) {
+  reportRoot = join(homedir(), '.dsh', 'aitestwork-capture'), adminLogs?: AdminLogRuntime,
+  caseTitle?: string, localOnly = false) {
   const base = `${projectPath(projectId)}/automation-assets/${assetId}`
   const asset = await callApi<Asset>(binding, base)
   if (asset.assetType !== 'API') throw new Error('该资产是浏览器 UI 映射，请使用 UI 执行工具')
@@ -221,16 +223,27 @@ export async function executeApiAutomationAsset(binding: Binding, projectId: num
     requestKey: randomUUID(), versionNo, result, durationMs: Date.now() - started,
     failureStepIndex, failureReason, logEvidence: logs.evidence,
   }
-  const localReport = async (storageStatus: 'RECORDED' | 'EVIDENCE_PENDING' | 'RUN_WRITE_PENDING',
+  const localReport = async (storageStatus: 'RECORDED' | 'EVIDENCE_PENDING' | 'RUN_WRITE_PENDING' | 'LOCAL_ONLY',
     evidenceId?: number) => {
     try {
       return { reportPath: await writeLocalApiAutomationReport(reportRoot, { projectId, assetId,
-        caseNo: version.mapping.caseNo, versionNo, requestKey: runPayload.requestKey, result,
+        caseNo: version.mapping.caseNo, caseTitle, versionNo, requestKey: runPayload.requestKey, result,
         durationMs: runPayload.durationMs, failureStepIndex, failureReason, storageStatus,
         evidenceId, startedAt: started, steps, assertions: checks, logEvidence: logs.evidence }) }
     } catch (error) {
       return { reportError: error instanceof Error ? error.message : String(error) }
     }
+  }
+  if (localOnly) {
+    const id = randomUUID()
+    const directory = join(homedir(), '.dsh', 'aitestwork-local', 'api-runs', id)
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    const apiEvidencePath = join(directory, 'evidence.json')
+    await writeFile(apiEvidencePath, JSON.stringify({ projectId, assetId, versionNo, result,
+      targetOrigin: target.origin, steps, assertions: checks, logEvidence: logs.evidence }), { mode: 0o600 })
+    const report = await localReport('LOCAL_ONLY')
+    return { id, status: 'LOCAL_ONLY', assetId, versionNo, result, durationMs: runPayload.durationMs,
+      failureReason, evidence: { apiEvidencePath }, ...report }
   }
   let evidenceId: number
   try {

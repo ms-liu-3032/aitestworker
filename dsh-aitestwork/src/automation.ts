@@ -56,11 +56,40 @@ function locator(page: BrowserPage, spec: LocatorSpec): BrowserLocator {
 
 function resolveData(template: string | undefined, params: Record<string, string>): string {
   if (template === undefined) throw new Error('输入步骤缺少数据')
-  return template.replace(/\$\{([A-Za-z][A-Za-z0-9_]*)\}/g, (_whole, key: string) => {
+  const rendered = template.replace(/\$\{([A-Za-z][A-Za-z0-9_]*)\}/g, (_whole, key: string) => {
     const value = params[key]
     if (typeof value !== 'string') throw new Error(`缺少运行时测试数据参数：${key}`)
     return value
   })
+  if (rendered.includes('${')) throw new Error('运行时测试数据参数格式无效')
+  return rendered
+}
+
+export function requiredUiParams(mapping: Mapping): string[] {
+  const names = new Set<string>()
+  const visit = (value: unknown): void => {
+    if (typeof value === 'string') {
+      for (const match of value.matchAll(/\$\{([A-Za-z][A-Za-z0-9_]*)\}/g)) names.add(match[1])
+    } else if (Array.isArray(value)) value.forEach(visit)
+    else if (value && typeof value === 'object') Object.values(value).forEach(visit)
+  }
+  visit(mapping)
+  return [...names].sort()
+}
+
+export function checkUiRuntimeParams(mapping: Mapping, params: Record<string, string>): void {
+  validateLocalMapping(mapping)
+  const missing = requiredUiParams(mapping).filter(name => typeof params[name] !== 'string')
+  if (missing.length) throw new Error(`缺少运行时测试数据参数：${missing.join('、')}`)
+}
+
+function runtimeLocator(spec: LocatorSpec, params: Record<string, string>): LocatorSpec {
+  return { ...spec,
+    value: spec.value?.includes('${') ? resolveData(spec.value, params) : spec.value,
+    name: spec.name?.includes('${') ? resolveData(spec.name, params) : spec.name,
+    base: spec.base?.includes('${') ? resolveData(spec.base, params) : spec.base,
+    within: spec.within ? runtimeLocator(spec.within, params) : undefined,
+    fallback: spec.fallback?.map(item => runtimeLocator(item, params)) }
 }
 
 function failureReason(error: unknown): string {
@@ -199,10 +228,10 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
       const candidates = [step.locator!, ...(step.locator!.fallback || [])]
       for (let attempt = 0; attempt < candidates.length; attempt++) {
         try {
-          const targetLocator = locator(page, candidates[attempt])
+          const targetLocator = locator(page, runtimeLocator(candidates[attempt], params))
           if (step.type === 'waitFor') {
             const timeout = step.timeout || 15_000
-            if (step.expected !== undefined) await targetLocator.filter({ hasText: step.expected }).waitFor({ state: 'visible', timeout })
+            if (step.expected !== undefined) await targetLocator.filter({ hasText: resolveData(step.expected, params) }).waitFor({ state: 'visible', timeout })
             else await targetLocator.waitFor({ state: step.state || 'visible', timeout })
             break
           }
@@ -218,15 +247,16 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
     failureStepIndex = undefined
     stage = 'ASSERTION'
     for (const assertion of mapping.assertions) {
-      const targetLocator = locator(page, assertion.locator || assertion)
+      const targetLocator = locator(page, runtimeLocator(assertion.locator || assertion, params))
       await targetLocator.waitFor({ state: assertion.state || 'visible', timeout: assertion.timeout || assertion.waitBefore || 15_000 })
       if (assertion.state === 'hidden') continue
       const count = await targetLocator.count()
       if (count !== 1) throw new Error(`断言定位到 ${count} 个元素；请限定作用域或使用已核实的 nth`)
       if (assertion.expected !== undefined) {
         const actual = await targetLocator.innerText({ timeout: assertion.timeout || 15_000 })
-        const matches = assertion.match === 'equals' ? actual.trim() === assertion.expected.trim()
-          : actual.includes(assertion.expected)
+        const expected = resolveData(assertion.expected, params)
+        const matches = assertion.match === 'equals' ? actual.trim() === expected.trim()
+          : actual.includes(expected)
         if (!matches) throw new Error('断言内容与预期不符')
       }
     }
@@ -251,7 +281,7 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
 /** Executes a stored mapping directly. The agent is called only if a failed locator needs a proposed heal. */
 export async function executeAutomationAsset(binding: Binding, capture: CaptureRuntime, projectId: number,
   assetId: number, targetUrl: string, params: Record<string, string> = {}, requestedVersion?: number,
-  headless = false, adminLogs?: AdminLogRuntime) {
+  headless = false, adminLogs?: AdminLogRuntime, caseTitle?: string) {
   const base = `${projectPath(projectId)}/automation-assets/${assetId}`
   const asset = await callApi<Asset>(binding, base)
   if (asset.assetType === 'API') throw new Error('该资产是接口映射，请使用接口执行工具')
@@ -263,7 +293,7 @@ export async function executeAutomationAsset(binding: Binding, capture: CaptureR
     throw new Error('归属用例已有新版本，请项目管理者修订执行映射，不能直接复跑旧版本')
   }
   const version = await callApi<Version>(binding, `${base}/versions/${versionNo}`)
-  validateLocalMapping(version.mapping)
+  checkUiRuntimeParams(version.mapping, params)
   if (requestedVersion === undefined && asset.status !== 'VERIFIED') {
     throw new Error('只有已验证映射允许日常直接复跑；首次验证或自愈候选须明确版本号')
   }
@@ -292,7 +322,7 @@ export async function executeAutomationAsset(binding: Binding, capture: CaptureR
   const localReport = async (storageStatus: 'RECORDED' | 'EVIDENCE_PENDING' | 'RUN_WRITE_PENDING') => {
     try {
       return { reportPath: await capture.writeLocalReport({ projectId, assetId,
-        caseNo: version.mapping.caseNo, versionNo, sessionId: captureRun.sessionId, result,
+        caseNo: version.mapping.caseNo, caseTitle, versionNo, sessionId: captureRun.sessionId, result,
         durationMs: runPayload.durationMs, stepCount: version.mapping.steps.length,
         assertionCount: version.mapping.assertions.length, failureStepIndex,
         failureReason: reason, storageStatus, startedAt: started, logEvidence: mappingRun.logEvidence }) }

@@ -425,15 +425,14 @@ test('API automation tools remain under the bound agent routes', async () => {
   await tools.get('aitestwork_create_auto_asset').execute({ projectId: 18, workSessionId: 6,
     requestKey: 'api-create', caseKind: 'DRAFT', caseId: 20, assetType: 'API',
     mapping: { caseNo: 'TC-API-1', steps: [], assertions: [] } })
-  await tools.get('aitestwork_record_api_evidence').execute({ projectId: 18, assetId: 17,
-    evidencePayload: { requestKey: 'api-evidence', versionNo: 1, result: 'PASS', evidence: { steps: [], assertions: [] } } })
+  assert.equal(tools.has('aitestwork_record_api_evidence'), false)
+  assert.equal(tools.has('aitestwork_record_auto_run'), false)
   await tools.get('aitestwork_get_api_evidence').execute({ projectId: 18, assetId: 17, evidenceId: 2 })
   assert.equal(tools.has('aitestwork_run_api_asset'), true)
   assert.deepEqual(requests.map(item => item.path), [
     '/api/aitestwork/dsh/user/projects/18/drafts/20',
     '/api/aitestwork/dsh/tools/automation-publications/candidates',
     '/api/aitestwork/dsh/tools/projects/18/automation-assets',
-    '/api/aitestwork/dsh/tools/projects/18/automation-assets/17/api-evidence',
     '/api/aitestwork/dsh/tools/projects/18/automation-assets/17/api-evidence/2',
   ])
   assert.equal(JSON.parse(requests[2].options.body).assetType, 'API')
@@ -702,9 +701,9 @@ test('agent can only propose a style while acceptance requires human preview', a
     styleText: '步骤简洁', reason: '多次修订', sourceDraftId: 42 })
   assert.match(proposed, /PENDING/)
   assert.equal(calls.at(-1).options.headers.Authorization, 'Bearer agent_secret')
-  assert.equal((await commands.get('aitest-style-accept').handler({ rawInput: '2 12' })).kind, 'error')
+  assert.equal((await commands.get('aitestwork-style-accept').handler({ rawInput: '2 12' })).kind, 'error')
   assert.equal((await commands.get('aitestwork-style-candidates').handler({ rawInput: '2' })).kind, 'success')
-  assert.equal((await commands.get('aitest-style-accept').handler({ rawInput: '2 12' })).kind, 'success')
+  assert.equal((await commands.get('aitestwork-style-accept').handler({ rawInput: '2 12' })).kind, 'success')
   assert.equal(calls.at(-1).options.headers.Authorization, 'Bearer user_secret')
   assert.deepEqual(JSON.parse(calls.at(-1).options.body), { reviewedHash: 'reviewed-hash' })
 })

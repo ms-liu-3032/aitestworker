@@ -1,6 +1,7 @@
 /** A host approval is required before a model can select a design mode or start an execution scope. */
 export const EXECUTION_TOOLS = new Set([
   'aitestwork_capture_start', 'aitestwork_run_auto_asset', 'aitestwork_run_api_asset', 'aitestwork_run_local_ui',
+  'aitestwork_run_project_automation', 'aitestwork_resume_project_automation',
 ])
 
 export const SCOPE_TTL_MS = 8 * 60 * 60_000
@@ -17,7 +18,9 @@ export function executionScope(name: string, args: unknown, principal: string): 
   const project = name === 'aitestwork_run_local_ui' ? 'LOCAL' : values.projectId
   if (project !== 'LOCAL' && (!Number.isSafeInteger(project) || Number(project) < 1))
     throw new Error('执行项目 ID 无效')
-  const asset = name === 'aitestwork_capture_start' || name === 'aitestwork_run_local_ui' ? '' : `，资产 #${values.assetId}`
+  const asset = name === 'aitestwork_capture_start' || name === 'aitestwork_run_local_ui'
+    || name === 'aitestwork_run_project_automation' || name === 'aitestwork_resume_project_automation'
+    ? '' : `，资产 #${values.assetId}`
   return {
     key: JSON.stringify([principal, project, url.origin]),
     reason: `AITestWork 将在项目 ${project}${asset} 对 ${url.origin} 执行${name === 'aitestwork_run_api_asset' ? '接口' : '浏览器'}测试，并可能触发业务写入。确认后本机 DSH 可在本次连接的该项目和地址继续执行 8 小时；更换地址须重新确认。`,

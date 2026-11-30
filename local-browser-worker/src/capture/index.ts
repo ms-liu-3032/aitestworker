@@ -394,12 +394,17 @@ export class CaptureManager {
       // frame: { data: base64 jpeg, metadata: { timestamp: number }, sessionId: number }
       const ackSessionId = frame?.sessionId;
       try {
-        const index = active.screencastFrameCount++;
         const relativeMs = Math.max(0, Date.now() - active.startedAtMs);
-        const filename = String(index).padStart(6, '0') + '.jpg';
-        const framePath = path.join(active.screencastDir, 'frames', filename);
-        fs.writeFileSync(framePath, Buffer.from(String(frame?.data ?? ''), 'base64'));
-        active.screencastFrames.push({ index, relativeMs, filename });
+        const previous = active.screencastFrames.at(-1);
+        // A bounded evidence rate keeps long sessions from producing tens of thousands of
+        // JPEGs on the DSH client and again in the AITestWork artifact + archive stores.
+        if (active.screencastFrameCount < 7200 && (!previous || relativeMs - previous.relativeMs >= 750)) {
+          const index = active.screencastFrameCount++;
+          const filename = String(index).padStart(6, '0') + '.jpg';
+          const framePath = path.join(active.screencastDir, 'frames', filename);
+          fs.writeFileSync(framePath, Buffer.from(String(frame?.data ?? ''), 'base64'));
+          active.screencastFrames.push({ index, relativeMs, filename });
+        }
       } catch { /* ignore frame write errors */ }
       try {
         if (ackSessionId !== undefined && ackSessionId !== null) {
@@ -410,8 +415,10 @@ export class CaptureManager {
 
     await cdp.send('Page.startScreencast' as 'Page.startScreencast', {
       format: 'jpeg',
-      quality: 70,
-      everyNthFrame: 2,
+      quality: 55,
+      everyNthFrame: 4,
+      maxWidth: 1280,
+      maxHeight: 720,
     } as never);
   }
 
@@ -477,6 +484,9 @@ export class CaptureManager {
         stoppedAtUtc: screencastStoppedAtUtc,
         durationMs: screencastDurationMs,
         frameCount: active.screencastFrames.length,
+        cappedAtFrameCount: 7200,
+        frameIntervalMs: 750,
+        framesTruncated: active.screencastFrameCount >= 7200,
         frames: active.screencastFrames,
       };
       fs.writeFileSync(manifestPath, JSON.stringify(manifest));

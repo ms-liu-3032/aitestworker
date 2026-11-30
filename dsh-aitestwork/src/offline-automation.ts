@@ -5,8 +5,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { mkdir, writeFile } from 'node:fs/promises'
 import type { CaptureManager as CaptureManagerType, StopCaptureResponse } from 'local-browser-worker'
-import { resolveTargetPage, runUiMapping, type Mapping, type UiMappingResult } from './automation.js'
-import { validateLocalMapping } from './local-design.js'
+import { resolveTargetPage, runUiMapping, checkUiRuntimeParams, type Mapping, type UiMappingResult } from './automation.js'
 import { writeLocalAutomationReport } from './report.js'
 import { coverageProof } from './local-coverage.js'
 
@@ -20,9 +19,10 @@ export class OfflineAutomation {
               private readonly providedManager?: CaptureManagerType, private readonly adminLogs?: AdminLogRuntime) {}
 
   async run(mapping: Mapping, targetUrl: string, params: Record<string, string> = {},
-            headless = false, caseTitle?: string): Promise<Record<string, unknown>> {
+            headless = false, caseTitle?: string,
+            asset?: { projectId: number; assetId: number; versionNo: number }): Promise<Record<string, unknown>> {
     if (this.active) throw new Error('已有本地 UI 自动化正在执行，请等待结束')
-    validateLocalMapping(mapping)
+    checkUiRuntimeParams(mapping, params)
     if (Object.values(params).some(value => typeof value !== 'string')) throw new Error('运行时测试数据必须是字符串')
     const pageUrl = resolveTargetPage(targetUrl, mapping.page)
     const browser = this.providedManager ? null : resolveBrowser(DEFAULT_CONFIG, process.platform)
@@ -55,13 +55,14 @@ export class OfflineAutomation {
     let reportError: string | undefined
     try {
       reportPath = await writeLocalAutomationReport(this.root, {
-        caseNo: mapping.caseNo, caseTitle, versionNo: 1, sessionId, result: execution.result,
+        ...asset, caseNo: mapping.caseNo, caseTitle, versionNo: asset?.versionNo || 1, sessionId, result: execution.result,
         durationMs, stepCount: mapping.steps.length, assertionCount: mapping.assertions.length,
         failureStepIndex: execution.failureStepIndex, failureReason: execution.failureReason,
         storageStatus: status, startedAt, logEvidence: execution.logEvidence,
       })
     } catch (error) { reportError = error instanceof Error ? error.message : String(error) }
     const summary = { id: randomUUID(), mode: 'LOCAL_ONLY', status, sessionId, caseNo: mapping.caseNo,
+      projectId: asset?.projectId, assetId: asset?.assetId, versionNo: asset?.versionNo,
       caseTitle, targetOrigin: pageUrl.origin, startedAt, result: execution.result, durationMs,
       failureStepIndex: execution.failureStepIndex,
       coverageProof: coverageProof(mapping),

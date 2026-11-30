@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+import { randomInt } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { readFile, writeFile, mkdir, rename, unlink } from 'node:fs/promises'
@@ -72,6 +73,32 @@ export class CaptureRuntime {
     }
     this.running.set(start.sessionId, { projectId, ownerUserId: binding.userId, binding, start })
     return start
+  }
+
+  async startLocal(binding: Binding, projectId: number, targetUrl: string, name?: string,
+                   workSessionId?: number, headless = false): Promise<CaptureStart> {
+    const target = new URL(targetUrl)
+    if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password)
+      throw new Error('目标必须是无账号密码的 HTTP/HTTPS 地址')
+    const sessionId = Date.now() * 1000 + randomInt(1000)
+    const start = { sessionId, groupId: sessionId, profileId: sessionId, workSessionId, targetUrl }
+    await this.getManager().start({ traceGroupId: sessionId, sessionId,
+      profileId: sessionId, profileName: name, targetHost: targetUrl, headless })
+    this.running.set(sessionId, { projectId, ownerUserId: binding.userId, binding, start })
+    return start
+  }
+
+  async stopLocal(binding: Binding, projectId: number, sessionId: number) {
+    const run = this.owned(binding, projectId, sessionId)
+    const manager = this.getManager()
+    const result = await manager.stop(sessionId)
+    try { await manager.closeProfileContext(run.start.profileId); this.windowCloseStatus.set(sessionId, true) }
+    catch { this.windowCloseStatus.set(sessionId, false); this.windowCloseErrors.set(sessionId, '浏览器窗口回收失败') }
+    this.running.delete(sessionId)
+    return { sessionId, status: 'LOCAL_ONLY', eventCount: result.events.length,
+      networkCount: result.networks.length, screenshotPath: result.videoPath,
+      tracePath: result.traceFilePath, screencastPath: result.screencastPath,
+      browserWindowClosed: this.windowClosed(sessionId), windowCloseError: this.windowCloseError(sessionId) }
   }
 
   async action(binding: Binding, projectId: number, sessionId: number, action: string,
@@ -235,7 +262,7 @@ export class CaptureRuntime {
 
   async shutdown(): Promise<void> {
     for (const [sessionId, run] of this.running) {
-      try { await this.stop(run.binding, run.projectId, sessionId) } catch { /* local files remain for recovery */ }
+      try { await this.stopLocal(run.binding, run.projectId, sessionId) } catch { /* local files remain for recovery */ }
     }
     await this.manager?.shutdown()
     this.running.clear()

@@ -5,6 +5,7 @@ import java.util.Map;
 
 import com.company.aitest.common.ApiResponse;
 import com.company.aitest.common.CurrentUser;
+import com.company.aitest.project.PageResult;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -18,12 +19,23 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/aitestwork/dsh/tools/projects/{projectId}/automation-assets")
 public class DshAutomationAssetController {
     private final AutomationAssetService assets;
+    private final DshLocalAutomationResultService localResults;
 
-    public DshAutomationAssetController(AutomationAssetService assets) { this.assets = assets; }
+    public DshAutomationAssetController(AutomationAssetService assets, DshLocalAutomationResultService localResults) {
+        this.assets = assets;
+        this.localResults = localResults;
+    }
 
     @GetMapping
     public ApiResponse<List<AutomationAssetService.Asset>> list(@PathVariable Long projectId, Authentication auth) {
         return ApiResponse.ok(assets.list(projectId, user(auth)));
+    }
+
+    @GetMapping("/page")
+    public ApiResponse<PageResult<AutomationAssetService.Asset>> page(@PathVariable Long projectId,
+            @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "100") int size,
+            Authentication auth) {
+        return ApiResponse.ok(assets.page(projectId, page, size, user(auth)));
     }
 
     @GetMapping("/navigation-anchors")
@@ -60,6 +72,19 @@ public class DshAutomationAssetController {
     public ApiResponse<List<AutomationAssetService.Run>> runs(@PathVariable Long projectId, @PathVariable Long assetId,
             Authentication auth) {
         return ApiResponse.ok(assets.runs(projectId, assetId, user(auth)));
+    }
+
+    @PostMapping("/{assetId}/local-runs")
+    public ApiResponse<DshLocalAutomationResultService.Outcome> recordLocalRun(@PathVariable Long projectId,
+            @PathVariable Long assetId, @RequestBody DshLocalAutomationResultService.Input input,
+            Authentication auth) {
+        return ApiResponse.ok(localResults.record(projectId, assetId, input, user(auth)));
+    }
+
+    @GetMapping("/{assetId}/local-runs")
+    public ApiResponse<List<DshLocalAutomationResultService.Outcome>> localRuns(@PathVariable Long projectId,
+            @PathVariable Long assetId, Authentication auth) {
+        return ApiResponse.ok(localResults.list(projectId, assetId, user(auth)));
     }
 
     @PostMapping("/{assetId}/api-evidence")
