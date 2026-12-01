@@ -911,15 +911,26 @@ export type UiCoverageVerdict = {
 export type UiExecutionRule = { id: number; projectId: number; ruleCode: string;
   versionNo: number; title: string; checkKind: string; status: string };
 
-export function listPendingUiExecutionRules(projectId: number) {
-  return api<UiExecutionRule[]>(`/api/projects/${projectId}/ui-coverage/rules/pending`)
+export function listPendingUiExecutionRules(projectId: number, page = 1, size = 5) {
+  const params = new URLSearchParams({ page: String(page), size: String(size) })
+  return api<PageResult<UiExecutionRule>>(`/api/projects/${projectId}/ui-coverage/rules/pending?${params}`)
 }
 export function approveUiExecutionRule(projectId: number, ruleId: number) {
   return api<UiExecutionRule>(`/api/projects/${projectId}/ui-coverage/rules/${ruleId}/approve`, { method: 'POST' })
 }
 
-export function listUiCoverageTasks(projectId: number) {
-  return api<UiCoverageVerdict[]>(`/api/projects/${projectId}/ui-coverage`)
+export function listUiCoverageTasks(projectId: number, page = 1, size = 5) {
+  const params = new URLSearchParams({ page: String(page), size: String(size) })
+  return api<PageResult<UiCoverageVerdict>>(`/api/projects/${projectId}/ui-coverage?${params}`)
+}
+export function getUiCoverageTask(projectId: number, taskId: number) {
+  return api<UiCoverageVerdict>(`/api/projects/${projectId}/ui-coverage/${taskId}`)
+}
+export function decideUiCoverageTaskRule(projectId: number, taskId: number, ruleCode: string,
+  applicability: 'APPLICABLE' | 'NOT_APPLICABLE', reason: string) {
+  return api<UiCoverageVerdict>(`/api/projects/${projectId}/ui-coverage/${taskId}/rules/${encodeURIComponent(ruleCode)}`, {
+    method: 'POST', body: JSON.stringify({ applicability, reason }),
+  })
 }
 export function confirmUiCoverageTask(projectId: number, taskId: number) {
   return api<UiCoverageVerdict>(`/api/projects/${projectId}/ui-coverage/${taskId}/confirm`, { method: 'POST' })

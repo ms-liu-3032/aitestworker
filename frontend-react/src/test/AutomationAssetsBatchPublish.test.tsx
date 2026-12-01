@@ -5,13 +5,12 @@ const apiMocks = vi.hoisted(() => ({
   listAutomationAssetsPage: vi.fn(), getAutomationAsset: vi.fn(), getAutomationPermissions: vi.fn(),
   listAutomationPublications: vi.fn(), listAutomationAdoptions: vi.fn(),
   requestSystemAutomationPublication: vi.fn(), reviewSystemAutomationPublication: vi.fn(),
-  withdrawAutomationPublication: vi.fn(), listUiCoverageTasks: vi.fn(), listPendingUiExecutionRules: vi.fn(),
+  withdrawAutomationPublication: vi.fn(),
   batchPromoteAutomationDrafts: vi.fn(), batchPublishAutomationAssets: vi.fn(),
   batchRequestSystemAutomation: vi.fn(), batchApproveSystemAutomation: vi.fn(), batchApproveAutomationVersions: vi.fn(),
   getAutomationVersion: vi.fn(), listAutomationRuns: vi.fn(), getAutomationApiEvidence: vi.fn(),
   proposeAutomationVersion: vi.fn(), publishAutomationAsset: vi.fn(), unblockAutomationAsset: vi.fn(),
   approveAutomationVersion: vi.fn(), archiveAutomationAsset: vi.fn(), discardAutomationCandidate: vi.fn(),
-  confirmUiCoverageTask: vi.fn(), approveUiExecutionRule: vi.fn(),
 }));
 const showToast = vi.hoisted(() => vi.fn());
 const location = vi.hoisted(() => ({ search: '' }));
@@ -43,8 +42,6 @@ beforeEach(() => {
   apiMocks.getAutomationVersion.mockResolvedValue({ versionNo: 2, mapping: { caseNo: 'CASE-251' } });
   apiMocks.listAutomationRuns.mockResolvedValue([]);
   apiMocks.getAutomationPermissions.mockResolvedValue({ canManage: true, canReviewSystem: true });
-  apiMocks.listUiCoverageTasks.mockResolvedValue([]);
-  apiMocks.listPendingUiExecutionRules.mockResolvedValue([]);
   apiMocks.batchPublishAutomationAssets.mockResolvedValue([
     { assetId: 1, versionNo: 2, publicationId: 11 },
     { assetId: 2, versionNo: 2, publicationId: 12 },
@@ -56,6 +53,15 @@ beforeEach(() => {
 });
 
 describe('AutomationAssets detail navigation', () => {
+  it('expands the selected asset detail immediately below its table row', async () => {
+    render(<AutomationAssets />);
+    const caseCell = await screen.findByText('CASE-1');
+    const row = caseCell.closest('tr');
+    fireEvent.click(row!.querySelector('button')!);
+    await screen.findByText(/CASE-1 · UI 映射 v2/);
+    expect(row?.nextElementSibling).toHaveTextContent('执行映射');
+  });
+
   it('opens an older asset by ID even when it is outside the current page', async () => {
     location.search = 'assetId=251';
     apiMocks.getAutomationAsset.mockResolvedValue(asset(251));
@@ -181,27 +187,5 @@ describe('AutomationAssets bulk reusable publication', () => {
     await waitFor(() => expect(apiMocks.batchApproveAutomationVersions).toHaveBeenCalledWith(1, [
       { assetId: 21, versionNo: 2 }, { assetId: 71, versionNo: 2 },
     ]));
-  });
-});
-
-describe('AutomationAssets UI coverage explanation', () => {
-  it('uses natural language, exposes confirmation blockers and paginates pending rules', async () => {
-    apiMocks.listPendingUiExecutionRules.mockResolvedValue(Array.from({ length: 6 }, (_, index) => ({
-      id: index + 1, projectId: 1, ruleCode: `RULE_${index + 1}`, versionNo: 1,
-      title: `通用规则 ${index + 1}`, checkKind: 'FIELD_PAIR', status: 'PENDING_REVIEW',
-    })));
-    apiMocks.listUiCoverageTasks.mockResolvedValue([{
-      taskId: 9, taskKey: 'raw-key', targetOrigin: 'https://example.test', inventoryStatus: 'UNCONFIRMED',
-      result: 'INVENTORY_UNCONFIRMED', requiredCount: 1, coveredCount: 0,
-      rules: [{ ruleCode: 'REQUIRED', ruleVersion: 1, checkKind: 'FIELD_PAIR', applicability: 'UNKNOWN', status: 'PENDING' }],
-      obligations: [],
-    }]);
-    render(<AutomationAssets />);
-    expect(await screen.findByText('UI 测试规则覆盖清单（不是自动化资产）')).toBeInTheDocument();
-    expect(screen.getByText(/还有 1 条规则未判断是否适用/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '人工确认本轮测试范围' })).toBeDisabled();
-    expect(screen.queryByText('通用规则 6')).not.toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole('button', { name: '下一页' })[0]);
-    expect(await screen.findByText('通用规则 6')).toBeInTheDocument();
   });
 });

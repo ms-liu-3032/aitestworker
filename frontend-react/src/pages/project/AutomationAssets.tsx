@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import {
@@ -9,9 +10,8 @@ import {
   listAutomationPublications, listAutomationAdoptions, requestSystemAutomationPublication, reviewSystemAutomationPublication,
   withdrawAutomationPublication, listAutomationRuns,
   proposeAutomationVersion, publishAutomationAsset, unblockAutomationAsset,
-  listUiCoverageTasks, confirmUiCoverageTask, listPendingUiExecutionRules, approveUiExecutionRule,
   type AutomationApiEvidence, type AutomationAsset, type AutomationRun, type AutomationVersion,
-  type UiCoverageVerdict, type UiExecutionRule, type AutomationPublication, type AutomationAdoption,
+  type AutomationPublication, type AutomationAdoption,
 } from '../../services/api';
 
 const colors: Record<string, string> = {
@@ -74,7 +74,6 @@ type AutomationPermissions = { canManage: boolean; canReviewSystem: boolean };
 type BatchSelection = { assetId: number; versionNo: number; publicationId?: number };
 
 const BATCH_LIMIT = 100;
-const AUXILIARY_PAGE_SIZE = 5;
 
 function selectionBlocker(asset: AutomationAsset, mode: SelectionMode): string | null {
   if (mode === 'PROMOTE') return promotionBlocker(asset);
@@ -113,31 +112,6 @@ function executionStatusLabel(status: string) {
   return ({ VERIFIED: '已验证', DRAFT: '待验证', DEGRADED: '需要修复', BLOCKED: '已阻断', ARCHIVED: '已舍弃' } as Record<string, string>)[status] || status;
 }
 
-function checkKindLabel(kind: string) {
-  return ({ FIELD_PAIR: '字段正反例检查', RUN_ASSERTION: '运行结果断言', REQUIRED_FIELD: '必填项检查' } as Record<string, string>)[kind] || '通用 UI 检查';
-}
-
-function applicabilityLabel(value: string) {
-  return ({ UNKNOWN: '待人工判断是否适用', APPLICABLE: '本轮适用', NOT_APPLICABLE: '本轮不适用' } as Record<string, string>)[value] || value;
-}
-
-function coverageStatusLabel(value: string) {
-  return ({ COVERED: '已有合格运行结果', PENDING: '待执行并补充结果', UNCOVERED: '尚未覆盖',
-    UNKNOWN: '待核实', NOT_APPLICABLE: '本轮不适用' } as Record<string, string>)[value] || value;
-}
-
-function coverageConfirmationBlockers(task: UiCoverageVerdict) {
-  const messages: string[] = [];
-  const unknownRules = task.rules.filter(rule => rule.applicability === 'UNKNOWN');
-  const rulesWithoutScenarios = task.rules.filter(rule => rule.applicability === 'APPLICABLE'
-    && !task.obligations.some(item => item.ruleCode === rule.ruleCode));
-  const unknownScenarios = task.obligations.filter(item => item.applicability === 'UNKNOWN');
-  if (unknownRules.length) messages.push(`还有 ${unknownRules.length} 条规则未判断是否适用`);
-  if (rulesWithoutScenarios.length) messages.push(`规则 ${rulesWithoutScenarios.map(rule => rule.ruleCode).join('、')} 已判定适用，但还没有对应测试场景`);
-  if (unknownScenarios.length) messages.push(`还有 ${unknownScenarios.length} 个测试场景未判断是否适用`);
-  return messages;
-}
-
 export default function AutomationAssets() {
   const { projectId } = useParams<{ projectId: string }>();
   const [params] = useSearchParams();
@@ -152,6 +126,8 @@ export default function AutomationAssets() {
   const [adoptions, setAdoptions] = useState<Record<number, AutomationAdoption[]>>({});
   const [permissions, setPermissions] = useState({ canManage: false, canReviewSystem: false });
   const [selected, setSelected] = useState<AutomationAsset | null>(null);
+  const [detailHost, setDetailHost] = useState<HTMLTableCellElement | null>(null);
+  const [fallbackDetailHost, setFallbackDetailHost] = useState<HTMLDivElement | null>(null);
   const [version, setVersion] = useState<AutomationVersion | null>(null);
   const [candidate, setCandidate] = useState<AutomationVersion | null>(null);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
@@ -165,25 +141,15 @@ export default function AutomationAssets() {
   const [changeReason, setChangeReason] = useState('');
   const [batchSelection, setBatchSelection] = useState<Record<number, BatchSelection>>({});
   const [selectionMode, setSelectionMode] = useState<SelectionMode>('PROMOTE');
-  const [coverageTasks, setCoverageTasks] = useState<UiCoverageVerdict[]>([]);
-  const [pendingRules, setPendingRules] = useState<UiExecutionRule[]>([]);
-  const [coveragePage, setCoveragePage] = useState(1);
-  const [rulePage, setRulePage] = useState(1);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [result, coverage, rules, allowed] = await Promise.all([listAutomationAssetsPage(project, page, 50, scopeFilter, typeFilter),
-        listUiCoverageTasks(project).catch(() => [] as UiCoverageVerdict[]),
-        listPendingUiExecutionRules(project).catch(() => [] as UiExecutionRule[]),
+      const [result, allowed] = await Promise.all([listAutomationAssetsPage(project, page, 50, scopeFilter, typeFilter),
         getAutomationPermissions(project)]);
       setPermissions(allowed);
       setItems(result.items);
       setTotal(result.total);
-      setCoverageTasks(coverage);
-      setPendingRules(rules);
-      setCoveragePage(value => Math.min(value, Math.max(1, Math.ceil(coverage.length / AUXILIARY_PAGE_SIZE))));
-      setRulePage(value => Math.min(value, Math.max(1, Math.ceil(rules.length / AUXILIARY_PAGE_SIZE))));
       setBatchSelection(previous => {
         const next = { ...previous };
         result.items.forEach(asset => {
@@ -199,6 +165,8 @@ export default function AutomationAssets() {
   }, [project, page, scopeFilter, typeFilter, showToast, selectionMode]);
 
   useEffect(() => { refresh(); }, [refresh]);
+  const detailHostRef = useCallback((node: HTMLTableCellElement | null) => setDetailHost(node), []);
+  const fallbackDetailHostRef = useCallback((node: HTMLDivElement | null) => setFallbackDetailHost(node), []);
 
   const open = async (asset: AutomationAsset) => {
     setSelected(asset);
@@ -361,10 +329,6 @@ export default function AutomationAssets() {
     return next;
   });
   const currentPageAllSelected = eligible.length > 0 && eligible.every(asset => Boolean(batchSelection[asset.id]));
-  const coveragePageCount = Math.max(1, Math.ceil(coverageTasks.length / AUXILIARY_PAGE_SIZE));
-  const rulePageCount = Math.max(1, Math.ceil(pendingRules.length / AUXILIARY_PAGE_SIZE));
-  const visibleCoverageTasks = coverageTasks.slice((coveragePage - 1) * AUXILIARY_PAGE_SIZE, coveragePage * AUXILIARY_PAGE_SIZE);
-  const visiblePendingRules = pendingRules.slice((rulePage - 1) * AUXILIARY_PAGE_SIZE, rulePage * AUXILIARY_PAGE_SIZE);
   const batchPromote = async () => {
     const targets = selectedTargets();
     if (!targets.length || !window.confirm(`将 ${targets.length} 条个人草稿用例及其已验证映射提交为项目正式资产？提交后项目成员可见。`)) return;
@@ -459,44 +423,6 @@ export default function AutomationAssets() {
       </div>
       <p className="mt-2 text-xs text-indigo-800">复选框不可选时，具体原因会直接显示在该行；切换批量操作或筛选条件会清空已选内容，翻页不会清空。</p>
     </section>
-    <section className="mb-5 rounded-xl border bg-white p-5" aria-label="UI 测试规则覆盖清单">
-      <h2 className="font-semibold">UI 测试规则覆盖清单（不是自动化资产）</h2>
-      <p className="mt-1 text-sm text-gray-600">这里核对的是“一轮 UI 测试必须检查哪些通用规则和业务场景”，例如必填项、互斥条件和结果断言。下方资产表才是可复跑的执行映射。单条用例通过不等于整轮规则覆盖完成。</p>
-      {pendingRules.length > 0 && <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
-        <div className="flex items-center justify-between gap-2"><strong>待人工审核的项目规则</strong><span className="text-xs text-amber-800">共 {pendingRules.length} 条 · 第 {rulePage}/{rulePageCount} 页</span></div>
-        {visiblePendingRules.map(rule => <div key={rule.id} className="mt-2 flex items-center justify-between gap-3 rounded border border-amber-100 bg-white/70 p-2">
-          <span><strong>{rule.title}</strong><span className="ml-2 text-gray-600">{checkKindLabel(rule.checkKind)} · 规则编号 {rule.ruleCode} · 第 {rule.versionNo} 版</span></span>
-          <button disabled={busy} onClick={async () => { if (!window.confirm(`确认启用规则“${rule.title}”？启用后新建的 UI 测试任务必须核对这条规则。`)) return; setBusy(true); try { await approveUiExecutionRule(project, rule.id); await refresh(); showToast('规则已审核生效，后续新任务将使用'); }
-            catch (error: any) { showToast(error.message || '审核失败', 'error'); } finally { setBusy(false); } }}
-            className="rounded bg-amber-700 px-3 py-1 text-white disabled:opacity-50">审核生效</button>
-        </div>)}
-        {rulePageCount > 1 && <div className="mt-3 flex items-center justify-end gap-2"><button disabled={rulePage <= 1} onClick={() => setRulePage(value => value - 1)} className="rounded border border-amber-300 bg-white px-2 py-1 disabled:opacity-40">上一页</button><button disabled={rulePage >= rulePageCount} onClick={() => setRulePage(value => value + 1)} className="rounded border border-amber-300 bg-white px-2 py-1 disabled:opacity-40">下一页</button></div>}
-      </div>}
-      {coverageTasks.length === 0 ? <p className="mt-3 text-sm text-gray-500">暂无覆盖任务，可在 DSH 发起 UI 测试时创建。</p>
-        : <div className="mt-3 space-y-3"><div className="flex items-center justify-between gap-2 text-xs text-gray-500"><span>共 {coverageTasks.length} 个测试任务 · 第 {coveragePage}/{coveragePageCount} 页</span><span>每页 {AUXILIARY_PAGE_SIZE} 个</span></div>{visibleCoverageTasks.map(task => {
-          const confirmationBlockers = coverageConfirmationBlockers(task);
-          return <div key={task.taskId} className="rounded-lg border p-3 text-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2"><strong>UI 测试任务 #{task.taskId}</strong>
-            <span>{task.result === 'PASS' ? '规则清单已覆盖完成' : task.result === 'INVENTORY_UNCONFIRMED' ? '等待人工确认测试范围' : '仍有规则或场景未覆盖'} · 已覆盖 {task.coveredCount}/{task.requiredCount}</span></div>
-          <p className="mt-1 text-gray-500">目标：{task.targetOrigin}</p>
-          <ul className="mt-2 space-y-1">{task.rules.map(rule => <li key={rule.ruleCode}>
-            <strong>{checkKindLabel(rule.checkKind)}</strong> · {applicabilityLabel(rule.applicability)} · {coverageStatusLabel(rule.status)}
-            {rule.reason && <span className="ml-2 text-gray-500">依据：{rule.reason}</span>}
-            <span className="ml-2 text-xs text-gray-400">规则 {rule.ruleCode} 第 {rule.ruleVersion} 版</span>
-          </li>)}</ul>
-          <ul className="mt-2 space-y-1">{task.obligations.map(item => <li key={item.id}>
-            <strong>{item.fieldLabel}</strong> · 页面 {item.pagePath} · {applicabilityLabel(item.applicability)} · {coverageStatusLabel(item.status)}
-            <span className="ml-2 text-gray-500">来源：{item.sourceBasis}</span>
-          </li>)}</ul>
-          {task.inventoryStatus === 'UNCONFIRMED' && <>{confirmationBlockers.length > 0 && <div role="status" className="mt-3 rounded bg-amber-50 p-2 text-amber-900">暂时不能确认：{confirmationBlockers.join('；')}。</div>}
-            <button disabled={busy || confirmationBlockers.length > 0}
-            onClick={async () => { if (!window.confirm(`确认 UI 测试任务 #${task.taskId} 的规则和场景清单？确认后，本轮测试必须逐项给出运行结果。`)) return; setBusy(true); try { await confirmUiCoverageTask(project, task.taskId); await refresh(); showToast('已确认本轮规则与场景清单'); }
-              catch (error: any) { showToast(error.message || '确认失败', 'error'); } finally { setBusy(false); } }}
-            className="mt-3 rounded bg-blue-700 px-3 py-2 text-white disabled:cursor-not-allowed disabled:opacity-50">人工确认本轮测试范围</button></>}
-        </div>})}
-        {coveragePageCount > 1 && <div className="flex items-center justify-end gap-2"><button disabled={coveragePage <= 1} onClick={() => setCoveragePage(value => value - 1)} className="rounded border px-2 py-1 disabled:opacity-40">上一页</button><button disabled={coveragePage >= coveragePageCount} onClick={() => setCoveragePage(value => value + 1)} className="rounded border px-2 py-1 disabled:opacity-40">下一页</button></div>}
-        </div>}
-    </section>
     {loading ? <p className="text-sm text-gray-500">加载中…</p> : items.length === 0
       ? <div className="rounded-xl border bg-white p-8 text-center text-sm text-gray-500">暂无自动化资产。可在 DSH 中对已有用例提出执行映射，跑通后会显示为已验证。</div>
       : <div className="overflow-x-auto rounded-xl border bg-white"><table className="w-full min-w-[1040px] text-left text-sm">
@@ -504,7 +430,7 @@ export default function AutomationAssets() {
           <tbody>{items.map(asset => {
             const blocker = rowSelectionBlocker(asset, selectionMode, permissions);
             const limitReached = checkedIds.length >= BATCH_LIMIT && !batchSelection[asset.id];
-            return <tr key={asset.id} className="border-t align-top">
+            return <Fragment key={asset.id}><tr className="border-t align-top">
             <td className="p-3"><div className="flex min-w-[150px] items-start gap-2"><input className="mt-1" type="checkbox" aria-label={`选择资产 ${asset.caseNo || asset.id}`} aria-describedby={blocker || limitReached ? `asset-selection-reason-${asset.id}` : undefined} disabled={Boolean(blocker) || limitReached} checked={Boolean(batchSelection[asset.id])} onChange={event => toggleAsset(asset, event.target.checked)} />
               {(blocker || limitReached) && <span id={`asset-selection-reason-${asset.id}`} className="text-xs leading-5 text-gray-500">{limitReached ? `单次最多选择 ${BATCH_LIMIT} 项` : blocker}</span>}</div></td>
             <td className="p-3 font-medium">{asset.caseNo || `#${asset.caseId}`}</td>
@@ -516,14 +442,15 @@ export default function AutomationAssets() {
             <td className="p-3">v{asset.currentVersion}{asset.latestVersion > asset.currentVersion ? ` · 待验证 v${asset.latestVersion}` : ''}</td>
             <td className="p-3">{asset.healCount}{asset.healCount > 3 ? ' · 高频自愈' : ''}</td>
             <td className="p-3"><button onClick={() => open(asset)} className="text-blue-700 hover:underline">查看详情</button></td>
-          </tr>})}</tbody>
+          </tr>{selected?.id === asset.id && <tr><td ref={detailHostRef} colSpan={10} className="border-t bg-slate-50 p-0" /></tr>}</Fragment>})}</tbody>
         </table></div>}
     <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-gray-600"><span>共 {total} 项 · 第 {page}/{Math.max(1, Math.ceil(total / 50))} 页 · 已跨页选择 {checkedIds.length} 项</span>
       <button disabled={loading || page <= 1} onClick={() => setPage(value => value - 1)} className="rounded border px-3 py-1 disabled:opacity-40">上一页</button>
       <button disabled={loading || page * 50 >= total} onClick={() => setPage(value => value + 1)} className="rounded border px-3 py-1 disabled:opacity-40">下一页</button>
       {checkedIds.length > 0 && <button onClick={clearBatchSelection} className="rounded border px-3 py-1 text-gray-700">清空已选</button>}
     </div>
-    {selected && <div className="mt-5 rounded-xl border bg-white p-5">
+    <div ref={fallbackDetailHostRef} />
+    {selected && (items.some(item => item.id === selected.id) ? detailHost : fallbackDetailHost) && createPortal(<div className="p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-semibold">{selected.caseNo || `原用例 #${selected.caseId}`} · {selected.assetType === 'API' ? '接口' : 'UI'} 映射 v{selected.currentVersion}</h2>
         <div className="flex gap-2">
@@ -598,6 +525,6 @@ export default function AutomationAssets() {
         {run.failureReason && <p className="mt-1 text-red-700">{run.failureReason}</p>}
       </div>)}</div>}
       {apiEvidence && <div className="mt-4 rounded-lg border bg-gray-50 p-3 text-sm"><div className="flex justify-between"><strong>接口证据 #{apiEvidence.id} · {apiEvidence.result}</strong><button onClick={() => setApiEvidence(null)}>关闭</button></div><pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(apiEvidence.evidence, null, 2)}</pre></div>}
-    </div>}
+    </div>, items.some(item => item.id === selected.id) ? detailHost! : fallbackDetailHost!)}
   </div>;
 }

@@ -10,6 +10,7 @@ import com.company.aitest.common.BusinessException;
 import com.company.aitest.common.CurrentUser;
 import com.company.aitest.common.TimeProvider;
 import com.company.aitest.project.ProjectAccessService;
+import com.company.aitest.project.PageResult;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -115,12 +116,23 @@ public class UiCoverageService {
     }
 
     public List<Rule> pendingRules(Long projectId, CurrentUser user) {
+        return pendingRulesPage(projectId, 1, 100, user).items();
+    }
+
+    public PageResult<Rule> pendingRulesPage(Long projectId, int page, int size, CurrentUser user) {
         access.ensureCanManageProject(projectId, user);
-        return jdbc.sql("""
+        int safePage = Math.max(1, page);
+        int safeSize = Math.max(1, Math.min(size, 50));
+        int total = jdbc.sql("SELECT COUNT(*) FROM ui_execution_rule WHERE project_id = :project AND status = 'PENDING'")
+                .param("project", projectId).query(Integer.class).single();
+        List<Rule> items = jdbc.sql("""
                 SELECT id, project_id, rule_code, version_no, title, check_kind, status
-                FROM ui_execution_rule WHERE project_id = :project AND status = 'PENDING' ORDER BY id
-                """).param("project", projectId).query((rs, row) -> new Rule(rs.getLong(1), rs.getLong(2),
+                FROM ui_execution_rule WHERE project_id = :project AND status = 'PENDING'
+                ORDER BY id LIMIT :limit OFFSET :offset
+                """).param("project", projectId).param("limit", safeSize)
+                .param("offset", (safePage - 1) * safeSize).query((rs, row) -> new Rule(rs.getLong(1), rs.getLong(2),
                 rs.getString(3), rs.getInt(4), rs.getString(5), rs.getString(6), rs.getString(7))).list();
+        return new PageResult<>(items, total, safePage, safeSize);
     }
 
     @Transactional
@@ -256,18 +268,34 @@ public class UiCoverageService {
     }
 
     public List<Verdict> list(Long projectId, CurrentUser user) {
+        return page(projectId, 1, 100, user).items();
+    }
+
+    public PageResult<Verdict> page(Long projectId, int page, int size, CurrentUser user) {
         access.ensureCanAccess(projectId, user);
-        String sql = access.isPlatformAdmin(user)
-                ? "SELECT id FROM ui_coverage_task WHERE project_id = :project ORDER BY id DESC LIMIT 100"
+        int safePage = Math.max(1, page);
+        int safeSize = Math.max(1, Math.min(size, 50));
+        boolean platformAdmin = access.isPlatformAdmin(user);
+        String filter = platformAdmin
+                ? " FROM ui_coverage_task WHERE project_id = :project"
                 : """
-                  SELECT t.id FROM ui_coverage_task t WHERE t.project_id = :project
+                   FROM ui_coverage_task t WHERE t.project_id = :project
                     AND (t.created_by = :user OR EXISTS (
                       SELECT 1 FROM project_member pm WHERE pm.project_id = t.project_id
                       AND pm.user_id = :user AND pm.project_role = 'OWNER'))
-                  ORDER BY t.id DESC LIMIT 100
                   """;
-        return jdbc.sql(sql).param("project", projectId).param("user", user.id()).query(Long.class).list()
-                .stream().map(id -> verdict(projectId, id, user)).toList();
+        var countQuery = jdbc.sql("SELECT COUNT(*)" + filter).param("project", projectId);
+        var itemQuery = jdbc.sql("SELECT " + (platformAdmin ? "id" : "t.id") + filter
+                + " ORDER BY " + (platformAdmin ? "id" : "t.id") + " DESC LIMIT :limit OFFSET :offset")
+                .param("project", projectId).param("limit", safeSize).param("offset", (safePage - 1) * safeSize);
+        if (!platformAdmin) {
+            countQuery.param("user", user.id());
+            itemQuery.param("user", user.id());
+        }
+        int total = countQuery.query(Integer.class).single();
+        List<Verdict> items = itemQuery.query(Long.class).list().stream()
+                .map(id -> verdict(projectId, id, user)).toList();
+        return new PageResult<>(items, total, safePage, safeSize);
     }
 
     private void verifyRun(Long projectId, Task task, Obligation item, Long runId, String role, CurrentUser user) {
