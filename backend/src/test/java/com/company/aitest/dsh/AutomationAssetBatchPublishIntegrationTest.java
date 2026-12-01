@@ -186,7 +186,11 @@ class AutomationAssetBatchPublishIntegrationTest {
             jdbc.sql("""
                     INSERT INTO automation_asset_version(asset_id, version_no, mapping_json, mapping_hash,
                         change_reason, revision_kind, status, request_key, created_by, created_at, review_status)
-                    VALUES (:assetId, 2, '{}', REPEAT('1', 64), '页面改版', 'MANUAL', 'VERIFIED',
+                    VALUES (:assetId, 2,
+                        JSON_OBJECT('caseNo', 'BATCH-PUBLISH-1', 'page', '/batch-v2',
+                            'steps', JSON_ARRAY(JSON_OBJECT('type', 'click', 'locator', JSON_OBJECT('by', 'text', 'value', '查看'))),
+                            'assertions', JSON_ARRAY(JSON_OBJECT('by', 'text', 'value', '详情'))),
+                        REPEAT('1', 64), '页面改版', 'MANUAL', 'VERIFIED',
                         'lifecycle-v2', 1, NOW(), 'APPROVED')
                     """).param("assetId", first).update();
             jdbc.sql("UPDATE automation_asset SET current_version=2 WHERE id=:assetId")
@@ -306,7 +310,11 @@ class AutomationAssetBatchPublishIntegrationTest {
         jdbc.sql("""
                 INSERT INTO automation_asset_version(asset_id, version_no, mapping_json, mapping_hash, change_reason,
                     revision_kind, status, request_key, created_by, created_at, review_status)
-                VALUES (:assetId, 1, '{}', REPEAT('0', 64), '批量发布测试', 'INITIAL', 'VERIFIED', :caseNo,
+                VALUES (:assetId, 1,
+                    JSON_OBJECT('caseNo', :caseNo, 'page', '/batch',
+                        'steps', JSON_ARRAY(JSON_OBJECT('type', 'click', 'locator', JSON_OBJECT('by', 'text', 'value', '查看'))),
+                        'assertions', JSON_ARRAY(JSON_OBJECT('by', 'text', 'value', '详情'))),
+                    REPEAT('0', 64), '批量发布测试', 'INITIAL', 'VERIFIED', :caseNo,
                     1, NOW(), 'APPROVED')
                 """).param("assetId", assetId).param("caseNo", caseNo).update();
         return assetId;
@@ -332,7 +340,11 @@ class AutomationAssetBatchPublishIntegrationTest {
         jdbc.sql("""
                 INSERT INTO automation_asset_version(asset_id, version_no, mapping_json, mapping_hash, change_reason,
                     revision_kind, status, request_key, created_by, created_at, review_status)
-                VALUES (:assetId, 1, '{}', REPEAT('0', 64), '升级测试', 'INITIAL', :status, :caseNo,
+                VALUES (:assetId, 1,
+                    JSON_OBJECT('caseNo', :caseNo, 'page', '/promotion',
+                        'steps', JSON_ARRAY(JSON_OBJECT('type', 'click', 'locator', JSON_OBJECT('by', 'text', 'value', '查看'))),
+                        'assertions', JSON_ARRAY(JSON_OBJECT('by', 'text', 'value', '详情'))),
+                    REPEAT('0', 64), '升级测试', 'INITIAL', :status, :caseNo,
                     1, NOW(), 'APPROVED')
                 """).param("assetId", assetId).param("status", status).param("caseNo", caseNo).update();
         return assetId;

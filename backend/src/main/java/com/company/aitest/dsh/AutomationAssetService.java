@@ -1222,6 +1222,26 @@ public class AutomationAssetService {
                 .param(assetId).param(versionNo).query(String.class).single();
     }
 
+    /** Rebinds every retained mapping version when a draft case is promoted to a formal case number. */
+    void rebindCaseNo(Long assetId, String caseNo, String assetType) {
+        if (caseNo == null || caseNo.isBlank()) throw new BusinessException("正式用例缺少编号");
+        List<Map<String, Object>> versions = jdbc.sql("""
+                SELECT version_no, mapping_json FROM automation_asset_version
+                WHERE asset_id=:assetId ORDER BY version_no
+                """).param("assetId", assetId).query().listOfRows();
+        if (versions.isEmpty()) throw new BusinessException("自动化资产缺少执行映射版本");
+        for (Map<String, Object> version : versions) {
+            JsonNode parsed = parse(String.valueOf(version.get("mapping_json")));
+            if (!parsed.isObject()) throw new BusinessException("执行映射必须是 JSON 对象");
+            ((ObjectNode) parsed).put("caseNo", caseNo);
+            String rebound = canonical(parsed, caseNo, assetType);
+            template.update("""
+                    UPDATE automation_asset_version SET mapping_json=?, mapping_hash=?
+                    WHERE asset_id=? AND version_no=?
+                    """, rebound, sha256(rebound), assetId, ((Number) version.get("version_no")).intValue());
+        }
+    }
+
     String canonical(JsonNode mapping, String caseNo) { return canonical(mapping, caseNo, "UI"); }
 
     private void rejectEnvironmentLiterals(JsonNode node) {
