@@ -89,7 +89,7 @@ describe('AutomationAssets bulk reusable publication', () => {
     await screen.findByText('CASE-3');
     expect(screen.getByLabelText('批量操作')).toHaveValue('PROMOTE');
     expect(screen.getByLabelText('选择资产 CASE-3')).toBeEnabled();
-    fireEvent.click(screen.getByLabelText('选择全部可提交草稿资产'));
+    fireEvent.click(screen.getByLabelText('选择本页全部可提交草稿资产'));
     fireEvent.click(screen.getByRole('button', { name: '批量提交项目正式资产（1）' }));
     await waitFor(() => expect(apiMocks.batchPromoteAutomationDrafts).toHaveBeenCalledWith(1, [
       { assetId: 3, versionNo: 2 },
@@ -100,10 +100,10 @@ describe('AutomationAssets bulk reusable publication', () => {
     render(<AutomationAssets />);
     await screen.findByText('CASE-1');
     fireEvent.change(screen.getByLabelText('批量操作'), { target: { value: 'PUBLISH' } });
-    await screen.findByLabelText('选择全部可发布资产');
+    await screen.findByLabelText('选择本页全部可发布资产');
     expect(screen.getByLabelText('选择资产 CASE-3')).toBeDisabled();
     expect(screen.getByLabelText('选择资产 CASE-4')).toBeDisabled();
-    fireEvent.click(screen.getByLabelText('选择全部可发布资产'));
+    fireEvent.click(screen.getByLabelText('选择本页全部可发布资产'));
     fireEvent.click(screen.getByRole('button', { name: '批量发布复用版（2）' }));
     await waitFor(() => expect(apiMocks.batchPublishAutomationAssets).toHaveBeenCalledWith(1, [
       { assetId: 1, versionNo: 2 }, { assetId: 2, versionNo: 2 },
@@ -115,7 +115,7 @@ describe('AutomationAssets bulk reusable publication', () => {
     render(<AutomationAssets />);
     await screen.findByText('CASE-4');
     fireEvent.change(screen.getByLabelText('批量操作'), { target: { value: 'SYSTEM' } });
-    fireEvent.click(await screen.findByLabelText('选择全部可申请系统级资产'));
+    fireEvent.click(await screen.findByLabelText('选择本页全部可申请系统级资产'));
     fireEvent.click(screen.getByRole('button', { name: '批量申请系统级审核（1）' }));
     await waitFor(() => expect(apiMocks.batchRequestSystemAutomation).toHaveBeenCalledWith(1, [
       { assetId: 4, versionNo: 2 },
@@ -129,10 +129,79 @@ describe('AutomationAssets bulk reusable publication', () => {
     render(<AutomationAssets />);
     await screen.findByText('CASE-5');
     fireEvent.change(screen.getByLabelText('批量操作'), { target: { value: 'SYSTEM_REVIEW' } });
-    fireEvent.click(await screen.findByLabelText('选择全部待审系统级申请'));
+    fireEvent.click(await screen.findByLabelText('选择本页全部待审系统级申请'));
     fireEvent.click(screen.getByRole('button', { name: '批量通过系统级申请（1）' }));
     await waitFor(() => expect(apiMocks.batchApproveSystemAutomation).toHaveBeenCalledWith(1, [
       { assetId: 5, publicationId: 77 },
     ]));
+  });
+
+  it('shows why a row cannot be selected for the current operation', async () => {
+    render(<AutomationAssets />);
+    await screen.findByText('CASE-1');
+    expect(screen.getByLabelText('选择资产 CASE-1')).toBeDisabled();
+    expect(screen.getAllByText('已属于项目正式用例').length).toBeGreaterThan(0);
+    expect(screen.getByText(/当前批量操作：提交项目正式资产/)).toBeInTheDocument();
+  });
+
+  it('selects multiple pending mappings and approves them with natural-language confirmation', async () => {
+    apiMocks.listAutomationAssetsPage.mockResolvedValue({
+      items: [asset(11, { reviewStatus: 'PENDING' }), asset(12, { reviewStatus: 'PENDING' })],
+      total: 2, page: 1, pageSize: 50,
+    });
+    apiMocks.batchApproveAutomationVersions.mockResolvedValue([]);
+    render(<AutomationAssets />);
+    await screen.findByText('CASE-11');
+    fireEvent.change(screen.getByLabelText('批量操作'), { target: { value: 'REVIEW' } });
+    fireEvent.click(await screen.findByLabelText('选择本页全部可审核资产'));
+    fireEvent.click(screen.getByRole('button', { name: '批量审核已选（2）' }));
+    await waitFor(() => expect(window.confirm).toHaveBeenCalledWith('确认审核通过已选择的 2 项执行映射？通过后可用于日常复跑。'));
+    await waitFor(() => expect(apiMocks.batchApproveAutomationVersions).toHaveBeenCalledWith(1, [
+      { assetId: 11, versionNo: 2 }, { assetId: 12, versionNo: 2 },
+    ]));
+  });
+
+  it('keeps selected assets across asset pages and submits them together', async () => {
+    apiMocks.listAutomationAssetsPage.mockImplementation((_project: number, requestedPage: number) => Promise.resolve({
+      items: requestedPage === 1
+        ? [asset(21, { reviewStatus: 'PENDING' })]
+        : [asset(71, { reviewStatus: 'PENDING' })],
+      total: 51, page: requestedPage, pageSize: 50,
+    }));
+    apiMocks.batchApproveAutomationVersions.mockResolvedValue([]);
+    render(<AutomationAssets />);
+    await screen.findByText('CASE-21');
+    fireEvent.change(screen.getByLabelText('批量操作'), { target: { value: 'REVIEW' } });
+    fireEvent.click(await screen.findByLabelText('选择资产 CASE-21'));
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await screen.findByText('CASE-71');
+    expect(screen.getByText(/已跨页选择 1 项/)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('选择资产 CASE-71'));
+    fireEvent.click(screen.getByRole('button', { name: '批量审核已选（2）' }));
+    await waitFor(() => expect(apiMocks.batchApproveAutomationVersions).toHaveBeenCalledWith(1, [
+      { assetId: 21, versionNo: 2 }, { assetId: 71, versionNo: 2 },
+    ]));
+  });
+});
+
+describe('AutomationAssets UI coverage explanation', () => {
+  it('uses natural language, exposes confirmation blockers and paginates pending rules', async () => {
+    apiMocks.listPendingUiExecutionRules.mockResolvedValue(Array.from({ length: 6 }, (_, index) => ({
+      id: index + 1, projectId: 1, ruleCode: `RULE_${index + 1}`, versionNo: 1,
+      title: `通用规则 ${index + 1}`, checkKind: 'FIELD_PAIR', status: 'PENDING_REVIEW',
+    })));
+    apiMocks.listUiCoverageTasks.mockResolvedValue([{
+      taskId: 9, taskKey: 'raw-key', targetOrigin: 'https://example.test', inventoryStatus: 'UNCONFIRMED',
+      result: 'INVENTORY_UNCONFIRMED', requiredCount: 1, coveredCount: 0,
+      rules: [{ ruleCode: 'REQUIRED', ruleVersion: 1, checkKind: 'FIELD_PAIR', applicability: 'UNKNOWN', status: 'PENDING' }],
+      obligations: [],
+    }]);
+    render(<AutomationAssets />);
+    expect(await screen.findByText('UI 测试规则覆盖清单（不是自动化资产）')).toBeInTheDocument();
+    expect(screen.getByText(/还有 1 条规则未判断是否适用/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '人工确认本轮测试范围' })).toBeDisabled();
+    expect(screen.queryByText('通用规则 6')).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: '下一页' })[0]);
+    expect(await screen.findByText('通用规则 6')).toBeInTheDocument();
   });
 });
