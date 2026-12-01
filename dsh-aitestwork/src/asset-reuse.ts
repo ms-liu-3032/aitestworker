@@ -1,4 +1,5 @@
 import { callApi, callUserApi, projectPath, type Binding } from './client.js'
+import { validateLocalMapping } from './local-design.js'
 
 type Asset = { id: number; caseKind: string; caseId: number; caseNo: string; assetType: string;
   status: string; currentVersion: number; latestVersion: number; reviewStatus?: string;
@@ -7,7 +8,7 @@ type CaseSummary = { id: number; caseNo: string; caseTitle: string; moduleName: 
 type Mapping = { caseNo: string; page: string; steps: Record<string, unknown>[];
   assertions: Record<string, unknown>[]; logAssertions?: Record<string, unknown>[]; [key: string]: unknown }
 type Version = { mapping: Mapping; status: string; versionNo: number }
-export type MappingEdit = { operation: 'replace' | 'insert' | 'remove'; section: 'page' | 'navigation' | 'steps' | 'assertions' | 'logAssertions';
+export type MappingEdit = { operation: 'replace' | 'insert' | 'remove'; section: 'page' | 'schemaVersion' | 'intent' | 'preconditions' | 'mutationProof' | 'navigation' | 'steps' | 'assertions' | 'logAssertions';
   index?: number; value?: unknown }
 
 function terms(value: string): string[] {
@@ -84,13 +85,13 @@ export function applyMappingEdits(source: Mapping, edits: MappingEdit[], targetC
   if (!Array.isArray(mapping.steps) || !Array.isArray(mapping.assertions)) throw new Error('原映射缺少步骤或断言')
   for (const edit of edits) {
     if (!edit || !['replace', 'insert', 'remove'].includes(edit.operation)
-        || !['page', 'navigation', 'steps', 'assertions', 'logAssertions'].includes(edit.section)) throw new Error('映射差异操作无效')
-    if (edit.section === 'navigation') {
+        || !['page', 'schemaVersion', 'intent', 'preconditions', 'mutationProof', 'navigation', 'steps', 'assertions', 'logAssertions'].includes(edit.section)) throw new Error('映射差异操作无效')
+    if (edit.section === 'navigation' || edit.section === 'mutationProof') {
       if (edit.index !== undefined || edit.operation === 'insert'
           || (edit.operation === 'replace' && (!edit.value || typeof edit.value !== 'object'
-            || Array.isArray(edit.value)))) throw new Error('导航锚点只允许整体替换或移除')
-      if (edit.operation === 'remove') delete mapping.navigation
-      else mapping.navigation = structuredClone(edit.value)
+            || Array.isArray(edit.value)))) throw new Error(`${edit.section} 只允许整体替换或移除`)
+      if (edit.operation === 'remove') delete mapping[edit.section]
+      else mapping[edit.section] = structuredClone(edit.value)
       continue
     }
     if (edit.section === 'page') {
@@ -99,8 +100,18 @@ export function applyMappingEdits(source: Mapping, edits: MappingEdit[], targetC
       mapping.page = edit.value
       continue
     }
+    if (edit.section === 'schemaVersion' || edit.section === 'intent') {
+      if (edit.operation !== 'replace' || edit.index !== undefined
+          || (edit.section === 'schemaVersion' ? edit.value !== 2
+            : !['READ', 'CREATE', 'UPDATE', 'DELETE'].includes(String(edit.value)))) {
+        throw new Error(`${edit.section} 只允许替换为受支持的值`)
+      }
+      mapping[edit.section] = edit.value
+      continue
+    }
+    if (edit.section === 'preconditions' && !mapping.preconditions) mapping.preconditions = []
     if (edit.section === 'logAssertions' && !mapping.logAssertions) mapping.logAssertions = []
-    const entries = mapping[edit.section]!
+    const entries = mapping[edit.section] as Record<string, unknown>[]
     if (!Number.isSafeInteger(edit.index) || edit.index! < 0
         || edit.index! > (edit.operation === 'insert' ? entries.length : entries.length - 1)) {
       throw new Error(`${edit.section} 的差异序号无效`)
@@ -116,6 +127,7 @@ export function applyMappingEdits(source: Mapping, edits: MappingEdit[], targetC
   }
   if (!mapping.steps.length || !mapping.assertions.length) throw new Error('修订后须保留步骤与断言')
   mapping.caseNo = targetCaseNo.trim()
+  if (mapping.schemaVersion === 2) validateLocalMapping(mapping as never)
   return mapping
 }
 

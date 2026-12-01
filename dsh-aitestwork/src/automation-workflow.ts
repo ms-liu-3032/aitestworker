@@ -32,7 +32,7 @@ export type Suite = { id: string; principal: string; projectId: number; createdA
     error?: string; reportPath?: string; caseNo?: string; runId?: number; sessionId?: number; caseResult?: string }[] }
 const NODES: NodeName[] = ['RECALL', 'RULE_SNAPSHOT', 'BRANCH', 'EXECUTE', 'EVIDENCE', 'REPORT', 'VERDICT']
 
-/** Persist each transition before continuing. This is a task ledger, not an alternative Hub asset database. */
+/** Persist each transition before continuing. This is a task ledger, not an alternative AITestWork asset database. */
 export class AutomationWorkflowStore {
   constructor(private readonly root = join(homedir(), '.dsh', 'aitestwork-workflows')) {}
 
@@ -43,7 +43,7 @@ export class AutomationWorkflowStore {
 
   async get(id: string, principal: string): Promise<Workflow> {
     const task = JSON.parse(await readFile(this.file(id), 'utf8')) as Workflow
-    if (task.principal !== principal) throw new Error('自动化任务与当前 Hub 连接不匹配')
+    if (task.principal !== principal) throw new Error('自动化任务与当前 AITestWork 连接不匹配')
     return task
   }
 
@@ -224,7 +224,7 @@ export class AutomationSuiteStore {
 
   async get(id: string, principal: string) {
     const suite = JSON.parse(await readFile(this.file(id), 'utf8')) as Suite
-    if (suite.principal !== principal) throw new Error('套件任务与当前 Hub 连接不匹配')
+    if (suite.principal !== principal) throw new Error('套件任务与当前 AITestWork 连接不匹配')
     return suite
   }
 

@@ -405,7 +405,9 @@ test('reuse-first preparation and adoption use the bound project and reject a fr
     freshReason: '模型自称全部候选不适用，这段话不能绕过召回门禁',
     mapping: { caseNo: 'TC-20', page: '/test', steps: [], assertions: [] } }), /新建入口已关闭/)
   await tools.get('aitestwork_adopt_reusable_automation').execute({ projectId: 18,
-    publicationId: 7, workSessionId: 6, requestKey: 'adopt-7', caseKind: 'DRAFT', caseId: 20 })
+    publicationId: 7, workSessionId: 6, requestKey: 'adopt-7', caseKind: 'DRAFT', caseId: 20,
+    scenario: '执行访客预约主流程', compatibilityDecision: 'FIT',
+    compatibilityBasis: '目标用例与冻结映射的入口、操作步骤和结果断言一致，数据运行时注入' })
   assert.equal(calls.at(-1).path, '/api/aitestwork/dsh/tools/automation-publications/7/adopt')
   assert.equal(calls.at(-1).method, 'POST')
 })

@@ -2,11 +2,11 @@
 
 本机 DSH 插件可独立设计用例并用 Playwright 执行 UI/API 自动化；连接远程 AITestWork 后读取项目、TOM、Wiki、正式用例、草稿和自动化资产。原 Web 页面继续保留，插件不启动第二套后端。截图、trace、录屏和 PDF 留在本机，后端只接收运行结果与文件摘要。
 
-当前插件版本为 `0.1.76`。全项目任务使用 `aitestwork_run_project_automation` 自动锁定目标并生成本地汇总 PDF；单条 UI/API 用例也生成 PDF。映射只保存操作和断言，环境地址、账号与测试数据在每次运行时注入。UI 映射支持有界 `wait`、`scroll`、`drag` 和可选的 `navigation={entryPage,steps,arrival}`。
+当前插件版本为 `0.1.77`。全项目任务使用 `aitestwork_run_project_automation` 自动锁定目标并生成本地汇总 PDF；单条 UI/API 用例也生成 PDF。映射只保存操作和断言，环境地址、账号与测试数据在每次运行时注入。UI 映射支持有界 `wait`、`scroll`、`drag` 和可选的 `navigation={entryPage,steps,arrival}`；新建或修订的写操作映射还须通过前置数据契约、业务响应和持久结果断言防止假通过。
 
 ## 跨项目自动化复用
 
-连接到新版 AITestWork 后，对自然语言自动化任务先调用 `aitestwork_prepare_auto_execution`。工具查询本项目有效映射、已发布复用版和已审核系统级版；采用跨项目版本用 `aitestwork_adopt_reusable_automation`，会在目标项目生成待验证映射。只有真实执行并保留证据后，才能审核及日常复跑。发现候选但确实不适用时，创建新映射需提供 `freshReason`。服务端和 Web 须先升级至包含 Work V76 的同一版本，再安装本插件。
+连接到新版 AITestWork 后，对自然语言自动化任务先调用 `aitestwork_prepare_auto_execution`。工具查询本项目有效映射、已发布复用版和已审核系统级版；采用跨项目版本前须读取目标用例和冻结映射，通过 `aitestwork_adopt_reusable_automation` 提交入口、功能意图、操作和断言的适配依据，才会在目标项目生成待验证映射。只有真实执行并保留本地证据后，才能审核及日常复跑。发现候选但确实不适用时，创建新映射需提供 `freshReason`。服务端和 Web 须先升级至包含 Work V78 的同一版本，再安装本插件。
 
 ## 日志连接
 

@@ -62,6 +62,37 @@ export type LocalApiReportInput = {
 export type SuiteReportItem = { assetId: number; caseNo: string; caseTitle: string; kind: 'UI' | 'API';
   result: string; status: string; runId?: number; sessionId?: number; reportPath?: string; reason?: string }
 
+type ReportImage = { path: string; name: string; size: number; time: number; label: string }
+
+async function imageFile(path: string, name: string, label: string): Promise<ReportImage | undefined> {
+  const info = await stat(path).catch(() => null)
+  return info?.isFile() && info.size <= 10_000_000 ? { path, name, size: info.size, time: info.mtimeMs, label } : undefined
+}
+
+/** Deterministic result image: explicit stop frame, then last screencast frame, then last action screenshot. */
+export async function selectAutomationResultImage(sessionDir: string): Promise<ReportImage | undefined> {
+  const screenshotDir = join(sessionDir, 'screenshots')
+  const screenshotNames = (await readdir(screenshotDir).catch(() => []))
+    .filter(name => /\.(png|jpe?g)$/i.test(name))
+  const screenshotFiles = (await Promise.all(screenshotNames.map(name =>
+    imageFile(join(screenshotDir, name), name, name.startsWith('stop-') ? '结果帧' : '动作末帧'))))
+    .filter((item): item is ReportImage => !!item).sort((a, b) => b.time - a.time || b.name.localeCompare(a.name))
+  const stop = screenshotFiles.find(item => item.name.startsWith('stop-'))
+  if (stop) return stop
+  try {
+    const manifest = JSON.parse(await readFile(join(sessionDir, 'screencast', 'manifest.json'), 'utf8')) as {
+      frames?: { filename?: string }[]
+    }
+    const filename = [...(manifest.frames || [])].reverse().map(frame => frame.filename)
+      .find((value): value is string => typeof value === 'string' && /^\d{6}\.jpg$/.test(value))
+    if (filename) {
+      const frame = await imageFile(join(sessionDir, 'screencast', 'frames', filename), filename, '录屏末帧')
+      if (frame) return frame
+    }
+  } catch { /* A missing or malformed manifest falls back to the last action frame. */ }
+  return screenshotFiles[0]
+}
+
 function failureCategory(item: SuiteReportItem): string {
   if (item.result === 'PASS') return '通过'
   if (/配置|必填|规则/.test(item.reason || '')) return '配置或规则前提'
@@ -84,20 +115,13 @@ export async function writeLocalAutomationSuiteReport(root: string, input: { sui
   for (const item of input.items) {
     let figure = item.kind === 'API' ? '<p>无界面截图：接口用例没有浏览器页面。</p>' : '<p>本次 UI 运行没有可用截图，证据尚不完整。</p>'
     if (item.kind === 'UI' && item.sessionId) {
-      const localDir = join(root, '..', 'aitestwork-local', 'traces', String(item.sessionId), 'screenshots')
-      const legacyDir = join(root, '..', 'aitestwork-capture', 'traces', String(item.sessionId), 'screenshots')
-      const dir = (await readdir(localDir).catch(() => [])).length ? localDir : legacyDir
-      const files = await readdir(dir).catch(() => [])
-      const images = (await Promise.all(files.filter(name => /\.(png|jpe?g)$/i.test(name)).map(async name => {
-        const path = join(dir, name); const info = await stat(path).catch(() => null)
-        return info?.isFile() ? { path, name, size: info.size, time: info.mtimeMs } : null
-      }))).filter((entry): entry is { path: string; name: string; size: number; time: number } => !!entry)
-        .sort((a, b) => b.time - a.time)
-      const chosen = images.find(image => image.size <= 10_000_000)
+      const localSession = join(root, '..', 'aitestwork-local', 'traces', String(item.sessionId))
+      const legacySession = join(root, '..', 'aitestwork-capture', 'traces', String(item.sessionId))
+      const chosen = await selectAutomationResultImage(localSession) || await selectAutomationResultImage(legacySession)
       if (chosen) {
         const bytes = await readFile(chosen.path)
         const mime = chosen.name.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg'
-        figure = `<figure><img src="data:${mime};base64,${bytes.toString('base64')}" alt="${escapeHtml(item.caseTitle)} 的运行截图"><figcaption>${item.result === 'PASS' ? '通过现场' : '失败现场'} · ${escapeHtml(chosen.name)}</figcaption></figure>`
+        figure = `<figure><img src="data:${mime};base64,${bytes.toString('base64')}" alt="${escapeHtml(item.caseTitle)} 的运行截图"><figcaption>${item.result === 'PASS' ? '通过现场' : '失败现场'} · ${escapeHtml(chosen.label)} · ${escapeHtml(chosen.name)}</figcaption></figure>`
         screenshots++
       }
     }
@@ -173,9 +197,17 @@ export async function writeLocalAutomationReport(captureRoot: string, input: Loc
     .sort((a, b) => a.time - b.time || a.name.localeCompare(b.name))
   const samples = images.length <= 12 ? images : Array.from({ length: 12 }, (_item, index) =>
     images[Math.round(index * (images.length - 1) / 11)])
+  const resultImage = await selectAutomationResultImage(sessionDir)
   let embeddedBytes = 0
   const figures: string[] = []
+  if (resultImage) {
+    const data = await readFile(resultImage.path)
+    embeddedBytes += data.length
+    const mime = resultImage.name.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg'
+    figures.push(`<figure><img src="data:${mime};base64,${data.toString('base64')}" alt="执行结果截图"><figcaption>${escapeHtml(resultImage.label)} · ${escapeHtml(resultImage.name)}</figcaption></figure>`)
+  }
   for (const item of samples) {
+    if (item.path === resultImage?.path) continue
     if (item.size > 5_000_000 || embeddedBytes + item.size > 25_000_000) continue
     const data = await readFile(item.path)
     embeddedBytes += data.length

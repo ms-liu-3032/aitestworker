@@ -6,6 +6,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -82,7 +83,8 @@ public class AutomationAssetService {
                            Long apiEvidenceId, JsonNode logEvidence) {}
     public record ApiEvidenceInput(String requestKey, Integer versionNo, String result, JsonNode evidence) {}
     public record ApiEvidence(Long id, Long assetId, int versionNo, String result, JsonNode evidence) {}
-    public record AdoptionInput(Long workSessionId, String requestKey, String caseKind, Long caseId) {}
+    public record AdoptionInput(Long workSessionId, String requestKey, String caseKind, Long caseId,
+                                String scenario, String compatibilityDecision, String compatibilityBasis) {}
     public record Adoption(Long targetAssetId, Long targetProjectId, String targetStatus,
                            int targetVersion, LocalDateTime adoptedAt) {}
     public record Asset(Long id, Long projectId, String caseKind, Long caseId, String caseNo,
@@ -1100,6 +1102,10 @@ public class AutomationAssetService {
         access.ensureCanAccess(projectId, user);
         if (input == null) throw new BusinessException("缺少目标用例与测试任务");
         requireKey(input.requestKey());
+        if (input.scenario() == null || input.scenario().isBlank() || input.scenario().length() > 500
+                || !"FIT".equals(input.compatibilityDecision()) || input.compatibilityBasis() == null
+                || input.compatibilityBasis().strip().length() < 20 || input.compatibilityBasis().length() > 1000)
+            throw new BusinessException("复用前必须完成目标场景与冻结映射的适配评估；不适配时不得复制");
         var publication = reusableVersion(publicationId, user);
         if (projectId.equals(publication.get("sourceProjectId")))
             throw new BusinessException("同项目资产请直接复用当前版本");
@@ -1238,6 +1244,12 @@ public class AutomationAssetService {
         String page = text(mapping, "page");
         if (page == null || !page.startsWith("/") || page.startsWith("//") || page.length() > 1024)
             throw new BusinessException("页面须为被测站点内的相对路径");
+        if (mapping.has("schemaVersion") && mapping.path("schemaVersion").asInt(-1) != 2)
+            throw new BusinessException("执行映射 schemaVersion 只支持 2；旧映射可以省略该字段");
+        String intent = text(mapping, "intent");
+        if (mapping.path("schemaVersion").asInt(-1) == 2
+                && !Set.of("READ", "CREATE", "UPDATE", "DELETE").contains(intent))
+            throw new BusinessException("schemaVersion 2 映射必须声明 READ/CREATE/UPDATE/DELETE 意图");
         JsonNode navigation = mapping.path("navigation");
         if (!navigation.isMissingNode()) {
             String entryPage = text(navigation, "entryPage");
@@ -1264,6 +1276,9 @@ public class AutomationAssetService {
         }
         JsonNode steps = mapping.path("steps");
         JsonNode assertions = mapping.path("assertions");
+        JsonNode preconditions = mapping.path("preconditions");
+        if (!preconditions.isMissingNode() && (!preconditions.isArray() || preconditions.size() > 20))
+            throw new BusinessException("前置数据契约须为 0-20 条断言");
         JsonNode uiCoverage = mapping.path("uiCoverage");
         if (!uiCoverage.isMissingNode()) {
             if (!uiCoverage.isObject() || text(uiCoverage, "ruleCode") == null
@@ -1370,7 +1385,10 @@ public class AutomationAssetService {
                 if (data.matches("1[3-9]\\d{9}")) throw new BusinessException("真实格式手机号须改为运行时受控测试数据参数");
             }
         }
-        for (JsonNode assertion : assertions) {
+        ArrayNode allChecks = mapper.createArrayNode();
+        if (preconditions.isArray()) preconditions.forEach(allChecks::add);
+        assertions.forEach(allChecks::add);
+        for (JsonNode assertion : allChecks) {
             if (!assertion.isObject()) throw new BusinessException("断言格式无效");
             JsonNode locator = assertion.has("locator") ? assertion.path("locator") : assertion;
             validateLocator(locator);
@@ -1387,6 +1405,39 @@ public class AutomationAssetService {
                 throw new BusinessException("断言状态只能是 visible 或 hidden");
             if ("hidden".equals(text(assertion, "state")) && assertion.has("expected"))
                 throw new BusinessException("隐藏断言不能同时检查文本");
+            if (assertion.has("evidence") && !Set.of("STATE", "RESULT", "MESSAGE").contains(text(assertion, "evidence")))
+                throw new BusinessException("断言证据类型无效");
+        }
+        JsonNode mutationProof = mapping.path("mutationProof");
+        if (mapping.path("schemaVersion").asInt(-1) == 2 && !"READ".equals(intent)) {
+            JsonNode changeIndexes = mutationProof.path("changeStepIndexes");
+            JsonNode assertionIndexes = mutationProof.path("assertionIndexes");
+            int submitIndex = mutationProof.path("submitStepIndex").asInt(-1);
+            if (!mutationProof.isObject() || !changeIndexes.isArray() || !assertionIndexes.isArray()
+                    || assertionIndexes.isEmpty() || submitIndex < 0 || submitIndex >= steps.size())
+                throw new BusinessException("增删改映射必须声明变更步骤、提交步骤和结果断言");
+            JsonNode submit = steps.get(submitIndex);
+            if (!Set.of("click", "press").contains(text(submit, "type")) || !submit.path("waitForResponse").isObject())
+                throw new BusinessException("增删改提交步骤必须绑定可核验的业务响应");
+            if (!"DELETE".equals(intent) && changeIndexes.isEmpty())
+                throw new BusinessException("新建或修改映射必须声明实际变更数据的步骤");
+            Set<Integer> seenChanges = new HashSet<>();
+            for (JsonNode value : changeIndexes) {
+                int index = value.asInt(-1);
+                if (!value.isIntegralNumber() || !seenChanges.add(index) || index < 0 || index >= submitIndex
+                        || !Set.of("fill", "select", "check", "uncheck", "drag", "scroll")
+                        .contains(text(steps.get(index), "type")))
+                    throw new BusinessException("变更步骤必须是提交前的数据或控件操作");
+            }
+            Set<Integer> seenAssertions = new HashSet<>();
+            for (JsonNode value : assertionIndexes) {
+                int index = value.asInt(-1);
+                if (!value.isIntegralNumber() || !seenAssertions.add(index) || index < 0 || index >= assertions.size()
+                        || !Set.of("STATE", "RESULT").contains(text(assertions.get(index), "evidence")))
+                    throw new BusinessException("增删改结果必须由 STATE 或 RESULT 断言证明，不能只依赖消息提示");
+            }
+        } else if (!mutationProof.isMissingNode()) {
+            throw new BusinessException("只有增删改映射可以声明 mutationProof");
         }
         if (!uiCoverage.isMissingNode()) {
             int fieldIndex = uiCoverage.path("fieldStepIndex").asInt(-1);
@@ -1412,7 +1463,7 @@ public class AutomationAssetService {
                 throw new BusinessException("规则覆盖映射须引用可观察断言");
         }
         if (mapping.has("assetVersion") || mapping.has("healCount") || mapping.has("verified") || mapping.has("healedAt"))
-            throw new BusinessException("版本、验证状态和自愈次数由 Hub 管理，不得由模型填写");
+            throw new BusinessException("版本、验证状态和自愈次数由 AITestWork 管理，不得由模型填写");
         String json = json(mapping);
         if (json.length() > 100000) throw new BusinessException("执行映射最多 100000 字");
         return json;
@@ -1503,7 +1554,7 @@ public class AutomationAssetService {
                 throw new BusinessException("HTTP 状态断言须为 100-599 整数");
         }
         if (mapping.has("assetVersion") || mapping.has("healCount") || mapping.has("verified") || mapping.has("healedAt"))
-            throw new BusinessException("版本、验证状态和自愈次数由 Hub 管理");
+            throw new BusinessException("版本、验证状态和自愈次数由 AITestWork 管理");
         String json = json(mapping);
         if (json.length() > 100_000) throw new BusinessException("接口映射最多 100000 字");
         return json;

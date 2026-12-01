@@ -1339,7 +1339,7 @@ export function apply(ctx: Context) {
       requestKey: { type: 'string', required: true, description: '重试保持不变的幂等键' },
       changeReason: { type: 'string', required: true, description: '业务修订依据，至少 10 字' },
       edits: { type: 'array', required: true, items: { type: 'object', additionalProperties: true },
-        description: '1–20 项差异，每项 {operation:replace|insert|remove,section:page|navigation|steps|assertions|logAssertions,index?:从0开始,value?:完整步骤/断言对象或页面路径}；未列出的旧步骤及UI/API/日志断言自动保留，改业务预期须重新验证审核' },
+        description: '1–20 项差异，每项 {operation:replace|insert|remove,section:page|schemaVersion|intent|preconditions|mutationProof|navigation|steps|assertions|logAssertions,index?:从0开始,value?:完整值}；未列出的旧步骤和断言自动保留。业务修订须补齐 schemaVersion 2 的意图、前置数据契约与变更证明，并重新验证审核' },
       expectedVersion: { type: 'number', description: 'REVISE 必填：来源资产 currentVersion' },
       targetCaseKind: { type: 'string', description: 'NEW_CASE 必填：DRAFT 或 FORMAL' },
       targetCaseId: { type: 'number', description: 'NEW_CASE 必填：新用例 ID' },
@@ -1472,18 +1472,22 @@ export function apply(ctx: Context) {
 
   ctx.tools.register(defineTool({
     name: 'aitestwork_adopt_reusable_automation',
-    description: '把已发布的冻结 UI/API 映射复制为目标项目用例的待验证资产。来源不变，目标必须真实执行、保存证据并经 Web 审核，不能复制后直接标记通过。',
+    description: '把已发布的冻结 UI/API 映射复制为目标项目用例的待验证资产。必须先读取冻结映射和目标用例，核对入口、功能意图、操作及断言后提交 FIT 依据；不适配时不允许复制。复制后仍须真实执行和审核。',
     parameters: {
       projectId: { type: 'number', required: true }, publicationId: { type: 'number', required: true },
       workSessionId: { type: 'number', required: true }, requestKey: { type: 'string', required: true },
       caseKind: { type: 'string', required: true, description: 'DRAFT 或 FORMAL' },
       caseId: { type: 'number', required: true, description: '目标项目中的用例 ID' },
+      scenario: { type: 'string', required: true, description: '用户原始测试场景，不是临时检索词' },
+      compatibilityDecision: { type: 'string', required: true, description: '只有核对适配后可传 FIT' },
+      compatibilityBasis: { type: 'string', required: true, description: '至少 20 字，说明目标用例与来源的入口、功能意图、操作及断言适配性' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-    async execute({ projectId, publicationId, workSessionId, requestKey, caseKind, caseId }) {
+    async execute({ projectId, publicationId, workSessionId, requestKey, caseKind, caseId,
+      scenario, compatibilityDecision, compatibilityBasis }) {
       return asText(await callApi(await currentBinding(ctx),
         `/api/aitestwork/dsh/tools/automation-publications/${publicationId}/adopt?projectId=${projectId}`, 'POST',
-        { workSessionId, requestKey, caseKind, caseId }))
+        { workSessionId, requestKey, caseKind, caseId, scenario, compatibilityDecision, compatibilityBasis }))
     },
   }))
 

@@ -12,6 +12,12 @@ whenToUse: 用户要求本地测试，或基于 AITestWork 项目需求、知识
 
 本轮开始时用户选择的 `DIRECT`、`PROJECT_TOM` 或 `PROJECT_AND_SYSTEM_TOM` 是本轮唯一的 TOM 范围。`aitestwork_start_work` 保存这个选择；后续 `aitestwork_get_design_context`、`aitestwork_get_tom_context` 传本轮 `workSessionId`，由后端任务取回模式，不再让模型填写。用户明确改选时重新准备并创建新任务；继续旧任务时沿用旧任务保存的模式。
 
+## UI 执行契约
+
+新建或业务修订的 UI 映射使用 `schemaVersion:2` 并声明 `intent=READ|CREATE|UPDATE|DELETE`。依赖既存记录、角色、开关或状态时，把可在动作前核验的条件写入 `preconditions`，定位必须唯一；不满足时记为测试数据阻断，不准用 `nth=0` 随便挑一条继续。CREATE/UPDATE/DELETE 必须提供 `mutationProof`：`changeStepIndexes` 指向提交前真实改变数据或控件的步骤，`submitStepIndex` 指向带 `waitForResponse` 的提交动作，`assertionIndexes` 至少指向一条标为 `evidence:STATE` 或 `evidence:RESULT` 的持久结果断言。`evidence:MESSAGE` 的瞬时提示只能辅助说明，不能独立证明写操作成功。旧映射可继续执行，被修订或复制时补齐该契约后再验证。
+
+测试环境地址、账号、人员、日期和业务记录值不属于复用映射，全部通过每次运行的 `params` 或本机密钥注入。跨项目采用前必须读取目标用例和冻结映射，核对入口、功能意图、操作和断言，再向 `aitestwork_adopt_reusable_automation` 提交用户原始场景、`FIT` 决策和具体适配依据；工具层拒绝未评估或不适配的采用。复制后仍是待验证版，必须真实执行并审核。
+
 ## 先选运行模式
 
 用户明确说“不连接 AITestWork”“本地”“离线”，或者尚未绑定 AITestWork 且只要求通用测试时，使用本地模式。先调用 `aitestwork_local_design_rules`，基于用户本轮需求与实际页面证据理解范围；合并会改变预期的澄清问题，然后先展示测试点，再设计独立可执行的用例。本地模式不调用 `aitestwork_prepare_case_design`，不读取或声称拥有 AITestWork 的 TOM、Wiki、正式用例和个人偏好，也不声称通过 AITestWork 校验。通过 `aitestwork_local_save_design` 保存本机设计，先存测试点时 `cases=[]`；补齐用例时带原 `id` 与 `expectedVersion` 更新，保留返回的用例 ID。所有事实标明来源，未知菜单或状态标为待确认。生成质量按下文“跨业务用例写作与交付检查”复核。

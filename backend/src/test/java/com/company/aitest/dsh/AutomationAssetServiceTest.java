@@ -5,6 +5,7 @@ import com.company.aitest.common.TimeProvider;
 import com.company.aitest.project.ProjectAccessService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -309,6 +310,28 @@ class AutomationAssetServiceTest {
                 """);
         assertThrows(BusinessException.class, () -> service.canonical(nested, "TC-001"));
     }
+
+    @Test
+    void schemaV2MutationRequiresBusinessResponseAndPersistentResultProof() throws Exception {
+        JsonNode valid = mapper.readTree("""
+                {"schemaVersion":2,"caseNo":"TC-001","page":"/items/1","intent":"UPDATE",
+                 "preconditions":[{"by":"text","value":"${beforeState}","expected":"${beforeState}","evidence":"STATE"}],
+                 "steps":[
+                   {"type":"fill","locator":{"by":"label","value":"Name"},"data":"${newName}"},
+                   {"type":"click","locator":{"by":"role","value":"button","name":"Save"},
+                    "waitForResponse":{"path":"/api/items/1","method":"PUT","status":200}}],
+                 "assertions":[{"by":"text","value":"${newName}","expected":"${newName}","evidence":"RESULT"}],
+                 "mutationProof":{"changeStepIndexes":[0],"submitStepIndex":1,"assertionIndexes":[0]}}
+                """);
+        assertDoesNotThrow(() -> service.canonical(valid, "TC-001"));
+        JsonNode toastOnly = valid.deepCopy();
+        ((ObjectNode) toastOnly.path("assertions").get(0)).put("evidence", "MESSAGE");
+        assertThrows(BusinessException.class, () -> service.canonical(toastOnly, "TC-001"));
+        JsonNode noResponse = valid.deepCopy();
+        ((ObjectNode) noResponse.path("steps").get(1)).remove("waitForResponse");
+        assertThrows(BusinessException.class, () -> service.canonical(noResponse, "TC-001"));
+    }
+
     @Test
     void logRuleChangesCannotMasqueradeAsLocatorSelfHealing() throws Exception {
         JsonNode original = mapping("旧入口", "${phone13}", "邀请成功");

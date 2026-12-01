@@ -56,6 +56,14 @@ export function validateLocalMapping(mapping: Mapping): void {
       || mapping.page.startsWith('//') || !Array.isArray(mapping.steps) || mapping.steps.length === 0
       || mapping.steps.length > 100 || !Array.isArray(mapping.assertions) || mapping.assertions.length === 0
       || mapping.assertions.length > 30) throw new Error('本地 UI 映射需要站内页面、1–100 个步骤和 1–30 个断言')
+  if (mapping.schemaVersion !== undefined && mapping.schemaVersion !== 2) {
+    throw new Error('执行映射 schemaVersion 只支持 2；旧映射可以省略该字段')
+  }
+  if (mapping.schemaVersion === 2 && !['READ', 'CREATE', 'UPDATE', 'DELETE'].includes(mapping.intent || '')) {
+    throw new Error('schemaVersion 2 映射必须声明 READ/CREATE/UPDATE/DELETE 意图')
+  }
+  if (mapping.preconditions !== undefined && (!Array.isArray(mapping.preconditions)
+      || mapping.preconditions.length > 20)) throw new Error('前置数据契约须为 0–20 条断言')
   if (mapping.navigation) {
     const anchor = mapping.navigation
     if (Object.keys(anchor).some(key => !['entryPage', 'steps', 'arrival'].includes(key))
@@ -107,12 +115,44 @@ export function validateLocalMapping(mapping: Mapping): void {
       }
     }
   }
-  for (const assertion of mapping.assertions) {
+  for (const assertion of [...(mapping.preconditions || []), ...mapping.assertions]) {
     if (!assertion || typeof assertion !== 'object' || !(assertion.locator || assertion).by) {
       throw new Error('本地 UI 映射断言无效')
     }
     if (assertion.state && !['visible', 'hidden'].includes(assertion.state)) throw new Error('断言状态无效')
     if (assertion.state === 'hidden' && assertion.expected !== undefined) throw new Error('隐藏断言不能检查文本')
+    if (assertion.evidence !== undefined && !['STATE', 'RESULT', 'MESSAGE'].includes(assertion.evidence)) {
+      throw new Error('断言证据类型无效')
+    }
+  }
+  if (mapping.schemaVersion === 2 && mapping.intent !== 'READ') {
+    const proof = mapping.mutationProof
+    if (!proof || !Array.isArray(proof.changeStepIndexes) || !Array.isArray(proof.assertionIndexes)
+        || !Number.isInteger(proof.submitStepIndex) || proof.assertionIndexes.length < 1
+        || new Set(proof.changeStepIndexes).size !== proof.changeStepIndexes.length
+        || new Set(proof.assertionIndexes).size !== proof.assertionIndexes.length) {
+      throw new Error('增删改映射必须声明变更步骤、提交步骤和结果断言')
+    }
+    const submit = mapping.steps[proof.submitStepIndex]
+    if (!submit || !['click', 'press'].includes(submit.type) || !submit.waitForResponse) {
+      throw new Error('增删改提交步骤必须绑定可核验的业务响应')
+    }
+    if (mapping.intent !== 'DELETE' && proof.changeStepIndexes.length < 1) {
+      throw new Error('新建或修改映射必须声明实际变更数据的步骤')
+    }
+    for (const index of proof.changeStepIndexes) {
+      const step = mapping.steps[index]
+      if (!Number.isInteger(index) || !step || !['fill', 'select', 'check', 'uncheck', 'drag', 'scroll'].includes(step.type)
+          || index >= proof.submitStepIndex) throw new Error('变更步骤必须是提交前的数据或控件操作')
+    }
+    for (const index of proof.assertionIndexes) {
+      const assertion = mapping.assertions[index]
+      if (!Number.isInteger(index) || !assertion || !['STATE', 'RESULT'].includes(assertion.evidence || '')) {
+        throw new Error('增删改结果必须由 STATE 或 RESULT 断言证明，不能只依赖消息提示')
+      }
+    }
+  } else if (mapping.mutationProof !== undefined) {
+    throw new Error('只有增删改映射可以声明 mutationProof')
   }
   const proof = mapping.uiCoverage
   if (proof) {

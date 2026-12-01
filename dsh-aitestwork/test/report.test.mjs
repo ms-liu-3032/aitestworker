@@ -3,15 +3,34 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { writeLocalAutomationReport, writeLocalApiAutomationReport } from '../dist/report.js'
+import { selectAutomationResultImage, writeLocalAutomationReport, writeLocalApiAutomationReport } from '../dist/report.js'
+
+const pixel = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9l4xAAAAAASUVORK5CYII=', 'base64')
+
+test('result image priority is stop frame, screencast tail, then action tail', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'aitest-result-frame-'))
+  try {
+    await mkdir(join(root, 'screenshots'), { recursive: true })
+    await mkdir(join(root, 'screencast', 'frames'), { recursive: true })
+    await writeFile(join(root, 'screenshots', 'click-1.png'), pixel)
+    await writeFile(join(root, 'screencast', 'frames', '000001.jpg'), pixel)
+    await writeFile(join(root, 'screencast', 'manifest.json'), JSON.stringify({ frames: [{ filename: '000001.jpg' }] }))
+    assert.equal((await selectAutomationResultImage(root)).label, '录屏末帧')
+    await writeFile(join(root, 'screenshots', 'stop-2.png'), pixel)
+    assert.equal((await selectAutomationResultImage(root)).label, '结果帧')
+    await rm(join(root, 'screenshots', 'stop-2.png'))
+    await rm(join(root, 'screencast'), { recursive: true })
+    assert.equal((await selectAutomationResultImage(root)).label, '动作末帧')
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
 
 test('UI PDF contains screenshot on a failed run and does not write HTML', async () => {
   const root = await mkdtemp(join(tmpdir(), 'aitest-report-'))
   try {
     const imageDir = join(root, 'traces', '7', 'screenshots')
     await mkdir(imageDir, { recursive: true })
-    await writeFile(join(imageDir, 'failure.png'), Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9l4xAAAAAASUVORK5CYII=', 'base64'))
+    await writeFile(join(imageDir, 'failure.png'), pixel)
     const path = await writeLocalAutomationReport(root, { projectId: 1, assetId: 2,
       caseNo: 'TC-001', caseTitle: '提交访客失败显示错误', versionNo: 3, sessionId: 7,
       result: 'ASSERTION_FAILURE', durationMs: 1250, stepCount: 4, assertionCount: 1,

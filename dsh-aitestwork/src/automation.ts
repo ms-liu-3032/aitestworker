@@ -13,8 +13,10 @@ type Step = { type: 'click' | 'fill' | 'press' | 'select' | 'check' | 'uncheck' 
   data?: string; waitBefore?: number; state?: 'visible' | 'hidden'; expected?: string; timeout?: number;
   timeoutMs?: number; waitForResponse?: ResponseSpec; deltaX?: number; deltaY?: number; repeat?: number; dragSteps?: number }
 type Assertion = LocatorSpec & { locator?: LocatorSpec; expected?: string; match?: 'contains' | 'equals';
-  timeout?: number; waitBefore?: number; state?: 'visible' | 'hidden' }
-export type Mapping = { caseNo: string; page: string; steps: Step[]; assertions: Assertion[]; logAssertions?: LogRule[];
+  timeout?: number; waitBefore?: number; state?: 'visible' | 'hidden'; evidence?: 'STATE' | 'RESULT' | 'MESSAGE' }
+type MutationProof = { changeStepIndexes: number[]; submitStepIndex: number; assertionIndexes: number[] }
+export type Mapping = { schemaVersion?: number; caseNo: string; page: string; intent?: 'READ' | 'CREATE' | 'UPDATE' | 'DELETE';
+  preconditions?: Assertion[]; steps: Step[]; assertions: Assertion[]; mutationProof?: MutationProof; logAssertions?: LogRule[];
   navigation?: { entryPage: string; steps: Step[]; arrival: LocatorSpec };
   uiCoverage?: { ruleCode: string; fieldKey: string; role: 'POSITIVE' | 'NEGATIVE'; fieldStepIndex: number;
     submitStepIndex: number; errorAssertionIndex?: number; noSuccessAssertionIndex?: number };
@@ -183,7 +185,7 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
   let failureStepIndex: number | undefined
   let reason: string | undefined
   let failureContext: { url: string; body: string } | undefined
-  let stage: 'NAVIGATION' | 'STEP' | 'ASSERTION' = 'NAVIGATION'
+  let stage: 'NAVIGATION' | 'PRECONDITION' | 'STEP' | 'ASSERTION' = 'NAVIGATION'
   let fixedWaitTotalMs = 0
   try {
     if (mapping.navigation) {
@@ -206,6 +208,20 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
     } else {
       const response = await page.goto(pageUrl.href, { waitUntil: 'domcontentloaded', timeout: 30_000 })
       if (response && response.status() >= 500) throw new Error(`被测服务 HTTP ${response.status()}`)
+    }
+    stage = 'PRECONDITION'
+    for (const condition of mapping.preconditions || []) {
+      const targetLocator = locator(page, runtimeLocator(condition.locator || condition, params))
+      await targetLocator.waitFor({ state: condition.state || 'visible', timeout: condition.timeout || condition.waitBefore || 15_000 })
+      if (condition.state === 'hidden') continue
+      const count = await targetLocator.count()
+      if (count !== 1) throw new Error(`前置数据契约定位到 ${count} 个元素；必须限定到唯一的状态数据`)
+      if (condition.expected !== undefined) {
+        const actual = await targetLocator.innerText({ timeout: condition.timeout || 15_000 })
+        const expected = resolveData(condition.expected, params)
+        const matches = condition.match === 'equals' ? actual.trim() === expected.trim() : actual.includes(expected)
+        if (!matches) throw new Error('前置数据契约不满足当前用例要求')
+      }
     }
     stage = 'STEP'
     for (let index = 0; index < mapping.steps.length; index++) {
@@ -270,6 +286,7 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
       : /^LOG_FAIL/.test(reason) ? 'ASSERTION_FAILURE'
       : stage === 'NAVIGATION' || /Target page, context or browser has been closed|browser.*disconnected|page has been closed/i.test(reason)
       ? 'ENVIRONMENT_FAILURE'
+      : stage === 'PRECONDITION' ? 'DATA_FAILURE'
       : stage === 'ASSERTION' ? 'ASSERTION_FAILURE'
       : /缺少运行时测试数据参数|输入步骤缺少数据/.test(reason) ? 'DATA_FAILURE'
       : locatorFailure(error) ? 'LOCATOR_FAILURE' : 'OTHER_FAILURE'

@@ -259,7 +259,9 @@ class AutomationAssetBatchPublishIntegrationTest {
             var candidates = assets.reuseCandidates(targetProject, "BATCH-PUBLISH-SOURCE", "UI", 0, 50, admin);
             assertEquals(publication, candidates.get(0).get("publicationId"));
             var adopted = assets.adoptReusable(targetProject, publication,
-                    new AutomationAssetService.AdoptionInput(workSession, "adopt-cross-project", "FORMAL", targetCase), admin);
+                    new AutomationAssetService.AdoptionInput(workSession, "adopt-cross-project", "FORMAL", targetCase,
+                            "在目标项目执行同类查询流程", "FIT",
+                            "目标用例与冻结映射的入口、查询操作和结果断言一致，测试数据由运行时注入"), admin);
             adoptedAsset = adopted.id();
             assertEquals("DRAFT", adopted.status());
             assertEquals("TARGET-CASE", assets.version(targetProject, adopted.id(), 1, admin)
