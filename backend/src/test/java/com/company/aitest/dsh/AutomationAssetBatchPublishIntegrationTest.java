@@ -158,6 +158,15 @@ class AutomationAssetBatchPublishIntegrationTest {
             assertEquals(3, assets.list(projectId, admin).size());
             assertEquals(3, assets.page(projectId, 1, 2, admin).total());
             assertEquals(1, assets.page(projectId, 2, 2, admin).items().size());
+            jdbc.sql("UPDATE automation_asset_version SET review_status='PENDING' WHERE asset_id=:id")
+                    .param("id", invalid).update();
+            assertEquals(1, assets.page(projectId, 1, 50, "ALL", "ALL", "PENDING", "ALL", "", admin).total());
+            assertEquals(invalid, assets.page(projectId, 1, 50, "ALL", "ALL", "ALL", "DRAFT", "", admin)
+                    .items().get(0).id());
+            assertEquals(invalid, assets.page(projectId, 1, 50, "ALL", "ALL", "ALL", "ALL",
+                    "PUBLISH-3", admin).items().get(0).id());
+            assertEquals(invalid, assets.page(projectId, 1, 50, "ALL", "ALL", "ALL", "ALL",
+                    String.valueOf(invalid), admin).items().get(0).id());
             assertEquals(first, assets.get(projectId, first, admin).id());
             long firstCase = jdbc.sql("SELECT case_id FROM automation_asset WHERE id=:id")
                     .param("id", first).query(Long.class).single();

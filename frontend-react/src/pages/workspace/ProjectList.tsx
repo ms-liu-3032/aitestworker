@@ -4,6 +4,7 @@ import { useApp } from '../../context/AppContext';
 import RichList from '../../components/RichList';
 import StatusBadge from '../../components/StatusBadge';
 import NewProjectModal from '../../components/NewProjectModal';
+import AppIcon from '../../components/AppIcon';
 import { listProjects, listFormalCases, listLocalCases, restoreProject, type Project } from '../../services/api';
 
 const avatarColors = [
@@ -89,7 +90,7 @@ export default function ProjectList() {
   ];
 
   return (
-    <div className="mx-auto max-w-[1200px] px-4 pt-14 pb-6 animate-fade-in sm:px-6">
+    <main id="main-content" tabIndex={-1} className="standalone-content mx-auto max-w-[1200px] animate-fade-in">
       {/* 顶部操作栏 */}
       <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
@@ -100,7 +101,7 @@ export default function ProjectList() {
           onClick={() => setShowNewProject(true)}
           className="flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-slate-800"
         >
-          <span className="text-base leading-none">+</span>
+          <AppIcon name="plus" size={15} />
           新建项目
         </button>
       </div>
@@ -132,9 +133,7 @@ export default function ProjectList() {
 
         <div className="w-full min-w-0 sm:max-w-xs">
           <div className="relative">
-            <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-            </svg>
+            <AppIcon name="search" size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
             <input
               type="text"
               value={keyword}
@@ -152,8 +151,9 @@ export default function ProjectList() {
                   setPage(1);
                 }}
                 className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                aria-label="清空搜索"
               >
-                ✕
+                <AppIcon name="close" size={13} />
               </button>
             )}
           </div>
@@ -214,7 +214,7 @@ export default function ProjectList() {
               </div>
 
               {/* 操作 */}
-              <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150" style={{ width: '160px', flex: 1 }}>
+              <div className="flex items-center justify-end gap-1 opacity-70 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150" style={{ width: '160px', flex: 1 }}>
                 {project.status === 'DELETED' ? (
                   <button
                     onClick={(e) => {
@@ -290,6 +290,6 @@ export default function ProjectList() {
           showToast={showToast}
         />
       )}
-    </div>
+    </main>
   );
 }

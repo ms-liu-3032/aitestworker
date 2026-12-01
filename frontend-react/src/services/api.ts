@@ -949,8 +949,8 @@ export function getAutomationPermissions(projectId: number) {
   return api<{ canManage: boolean; canReviewSystem: boolean }>(`/api/projects/${projectId}/automation-assets/permissions`)
 }
 export function listAutomationAssetsPage(projectId: number, page: number, size = 50,
-  scope = 'ALL', type = 'ALL') {
-  const params = new URLSearchParams({ page: String(page), size: String(size), scope, type })
+  scope = 'ALL', type = 'ALL', reviewStatus = 'ALL', executionStatus = 'ALL', query = '') {
+  const params = new URLSearchParams({ page: String(page), size: String(size), scope, type, reviewStatus, executionStatus, query })
   return api<PageResult<AutomationAsset>>(`/api/projects/${projectId}/automation-assets/page?${params}`)
 }
 export function getAutomationAsset(projectId: number, assetId: number) {

@@ -188,4 +188,20 @@ describe('AutomationAssets bulk reusable publication', () => {
       { assetId: 21, versionNo: 2 }, { assetId: 71, versionNo: 2 },
     ]));
   });
+
+  it('filters pending mappings and selects every matching review target in one action', async () => {
+    apiMocks.listAutomationAssetsPage.mockResolvedValue({
+      items: [asset(31, { reviewStatus: 'PENDING' }), asset(32, { reviewStatus: 'PENDING' })],
+      total: 2, page: 1, pageSize: 100,
+    });
+    render(<AutomationAssets />);
+    await screen.findByText('CASE-31');
+    fireEvent.change(screen.getByLabelText('审核状态'), { target: { value: 'PENDING' } });
+    fireEvent.change(screen.getByLabelText('批量操作'), { target: { value: 'REVIEW' } });
+    const selectAll = screen.getByRole('button', { name: '选择全部符合项' });
+    await waitFor(() => expect(selectAll).toBeEnabled());
+    fireEvent.click(selectAll);
+    await waitFor(() => expect(screen.getByRole('button', { name: '批量审核已选（2）' })).toBeEnabled());
+    expect(apiMocks.listAutomationAssetsPage).toHaveBeenCalledWith(1, 1, 100, 'ALL', 'ALL', 'PENDING', 'ALL', '');
+  });
 });

@@ -18,12 +18,9 @@ export default function StatusBadge({ status, label }: StatusBadgeProps) {
   const displayLabel = label || config.label;
 
   return (
-    <div className="flex items-center gap-2">
-      <span className="relative flex h-2 w-2">
-        <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-20 ${config.dotColor}`}></span>
-        <span className={`relative inline-flex h-2 w-2 rounded-full ${config.dotColor}`}></span>
-      </span>
-      <span className={`text-sm ${config.textColor}`}>{displayLabel}</span>
+    <div className="status-inline">
+      <span className={`status-dot ${config.dotColor}`} aria-hidden="true" />
+      <span className={config.textColor}>{displayLabel}</span>
     </div>
   );
 }

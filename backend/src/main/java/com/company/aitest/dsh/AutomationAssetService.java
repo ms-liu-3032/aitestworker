@@ -214,14 +214,35 @@ public class AutomationAssetService {
 
     public PageResult<Asset> page(Long projectId, int page, int size, String scope,
                                   String type, CurrentUser user) {
+        return page(projectId, page, size, scope, type, "ALL", "ALL", "", user);
+    }
+
+    public PageResult<Asset> page(Long projectId, int page, int size, String scope,
+                                  String type, String reviewStatus, String executionStatus,
+                                  String query, CurrentUser user) {
         access.ensureCanAccess(projectId, user);
         if (page < 1 || size < 1 || size > 200) throw new BusinessException("页码或每页数量无效");
         if (!Set.of("ALL", "PROJECT", "REUSABLE", "SYSTEM", "PENDING_SYSTEM").contains(scope)
-                || !Set.of("ALL", "UI", "API").contains(type)) throw new BusinessException("资产筛选条件无效");
+                || !Set.of("ALL", "UI", "API").contains(type)
+                || !Set.of("ALL", "PENDING", "APPROVED", "REJECTED").contains(reviewStatus)
+                || !Set.of("ALL", "VERIFIED", "DRAFT", "DEGRADED", "BLOCKED", "ARCHIVED").contains(executionStatus))
+            throw new BusinessException("资产筛选条件无效");
+        String term = query == null ? "" : query.strip();
+        if (term.length() > 100) throw new BusinessException("资产检索词最多 100 字");
+        String pattern = "%" + term.replace("!", "!!").replace("%", "!%")
+                .replace("_", "!_") + "%";
         String filter = """
                 WHERE a.project_id = :projectId
                   AND (a.case_kind = 'FORMAL' OR a.created_by = :userId)
                   AND (:assetType = 'ALL' OR a.asset_type = :assetType)
+                  AND (:executionStatus = 'ALL' OR a.status = :executionStatus)
+                  AND (:reviewStatus = 'ALL' OR (SELECT v.review_status FROM automation_asset_version v
+                        WHERE v.asset_id=a.id AND v.version_no=a.current_version) = :reviewStatus)
+                  AND (:term = '' OR CAST(a.id AS CHAR) LIKE :pattern ESCAPE '!'
+                    OR EXISTS (SELECT 1 FROM test_case_draft qd WHERE a.case_kind='DRAFT' AND qd.id=a.case_id
+                        AND (qd.case_no LIKE :pattern ESCAPE '!' OR qd.case_title LIKE :pattern ESCAPE '!'))
+                    OR EXISTS (SELECT 1 FROM test_case_asset qc WHERE a.case_kind='FORMAL' AND qc.id=a.case_id
+                        AND (qc.case_no LIKE :pattern ESCAPE '!' OR qc.case_title LIKE :pattern ESCAPE '!')))
                   AND (:scope = 'ALL'
                     OR (:scope = 'PROJECT' AND NOT EXISTS (SELECT 1 FROM automation_publication p
                         WHERE p.asset_id=a.id AND p.status='ACTIVE'))
@@ -233,7 +254,8 @@ public class AutomationAssetService {
                         WHERE p.asset_id=a.id AND p.scope='SYSTEM' AND p.status='PENDING_REVIEW')))
                 """;
         var params = Map.<String, Object>of("projectId", projectId, "userId", user.id(),
-                "scope", scope, "assetType", type);
+                "scope", scope, "assetType", type, "reviewStatus", reviewStatus,
+                "executionStatus", executionStatus, "term", term, "pattern", pattern);
         int total = jdbc.sql("SELECT COUNT(*) FROM automation_asset a " + filter).params(params)
                 .query(Integer.class).single();
         List<Asset> items = jdbc.sql("""

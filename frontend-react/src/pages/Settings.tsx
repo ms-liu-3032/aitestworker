@@ -35,7 +35,7 @@ export default function Settings() {
   }, [navigate, user?.roleCode]);
 
   return (
-    <div className="mx-auto max-w-[980px] px-4 py-8 animate-fade-in sm:px-6">
+    <main id="main-content" tabIndex={-1} className="standalone-content mx-auto max-w-[980px] animate-fade-in">
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-gray-900">账户中心</h1>
         <p className="mt-2 text-sm text-gray-500">
@@ -106,6 +106,6 @@ export default function Settings() {
           </button>
         </section>
       </div>
-    </div>
+    </main>
   );
 }

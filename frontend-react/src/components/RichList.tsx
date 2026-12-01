@@ -33,13 +33,13 @@ export default function RichList<T>({ items, columns, renderRow, loading, emptyT
   const minWidth = getMinWidth(columns);
 
   return (
-    <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto overflow-y-hidden">
+    <div className="instrument-table overflow-x-auto overflow-y-hidden">
       {/* Header */}
-      <div className="flex items-center px-5 py-2.5 border-b border-gray-100 bg-gray-50/50" style={{ minWidth }}>
+      <div className="instrument-table-head flex items-center px-5" style={{ minWidth }}>
         {columns.map(col => (
           <div
             key={col.key}
-            className={col.renderHeader ? 'shrink-0 flex items-center justify-center' : 'shrink-0 truncate text-[10px] uppercase tracking-wider text-gray-400 font-semibold'}
+            className={col.renderHeader ? 'shrink-0 flex items-center justify-center' : 'shrink-0 truncate instrument-column-label'}
             style={{ width: col.width, flex: col.width ? undefined : 1 }}
           >
             {col.renderHeader ? col.renderHeader() : col.label}
@@ -64,7 +64,7 @@ export default function RichList<T>({ items, columns, renderRow, loading, emptyT
         items.map((item, index) => (
           <div
             key={index}
-            className="group flex items-center px-5 py-3 border-b border-gray-100 bg-white hover:bg-gray-50/80 transition-colors duration-150 last:border-b-0"
+            className="instrument-table-row group flex items-center px-5"
             style={{ minWidth }}
           >
             {renderRow(item, index)}

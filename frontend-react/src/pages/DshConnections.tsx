@@ -2,8 +2,8 @@ import DshBindingCard from '../components/DshBindingCard';
 
 export default function DshConnections() {
   return (
-    <div className="mx-auto max-w-[980px] px-4 py-8 animate-fade-in sm:px-6">
+    <main id="main-content" tabIndex={-1} className="standalone-content mx-auto max-w-[980px] animate-fade-in">
       <DshBindingCard />
-    </div>
+    </main>
   );
 }

@@ -12,7 +12,7 @@ import { ADMIN_NAV_ITEMS } from '../types'
 describe('AssetCenter', () => {
   it('keeps one admin asset entry and switches review, catalog and model views', () => {
     expect(ADMIN_NAV_ITEMS.filter(item => ['asset-center', 'assets', 'candidates', 'mini-tom'].includes(item.key)))
-      .toEqual([{ key: 'asset-center', label: '资产中心', icon: '📦' }])
+      .toEqual([{ key: 'asset-center', label: '资产中心', icon: 'archive' }])
 
     render(<MemoryRouter initialEntries={['/admin/asset-center?tab=review']}><AssetCenter /></MemoryRouter>)
     expect(screen.getByText('待审核内容')).toBeInTheDocument()

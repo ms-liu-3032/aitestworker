@@ -1,11 +1,12 @@
 import { Component, lazy, Suspense, type ReactNode } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
-import { AppProvider } from './context/AppContext';
+import { AppProvider, useApp } from './context/AppContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import GlobalHeader from './layouts/GlobalHeader';
 import ProjectLayout from './layouts/ProjectLayout';
 import AdminLayout from './layouts/AdminLayout';
 import LoginPage from './pages/LoginPage';
+import ToastContainer from './components/Toast';
 
 // 模块 A：Workspace Hub
 const ProjectList = lazy(() => import('./pages/workspace/ProjectList'));
@@ -123,11 +124,12 @@ function RouteShell({ children }: { children: ReactNode }) {
 
 function ProtectedApp() {
   const { user, loading } = useAuth();
+  const { modal } = useApp();
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="animate-pulse bg-gray-200 rounded h-8 w-32" />
+      <div className="shell-state min-h-screen">
+        <span className="instrument-spinner" /><span>正在启动 AITestWork</span>
       </div>
     );
   }
@@ -137,7 +139,8 @@ function ProtectedApp() {
   }
 
   return (
-    <div className="min-h-screen min-w-0 overflow-x-hidden bg-gray-50">
+    <div className="instrument-app min-h-screen min-w-0 overflow-x-hidden">
+      <a href="#main-content" className="skip-link">跳到主要内容</a>
       <GlobalHeader />
       <RouteShell>
         <Routes>
@@ -184,6 +187,8 @@ function ProtectedApp() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </RouteShell>
+      {modal}
+      <ToastContainer />
     </div>
   );
 }

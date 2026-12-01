@@ -134,6 +134,9 @@ export default function AutomationAssets() {
   const [apiEvidence, setApiEvidence] = useState<AutomationApiEvidence | null>(null);
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'UI' | 'API'>('ALL');
   const [scopeFilter, setScopeFilter] = useState<'ALL' | 'PROJECT' | 'REUSABLE' | 'SYSTEM' | 'PENDING_SYSTEM'>('ALL');
+  const [reviewFilter, setReviewFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
+  const [executionFilter, setExecutionFilter] = useState<'ALL' | 'VERIFIED' | 'DRAFT' | 'DEGRADED' | 'BLOCKED' | 'ARCHIVED'>('ALL');
+  const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -145,7 +148,8 @@ export default function AutomationAssets() {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [result, allowed] = await Promise.all([listAutomationAssetsPage(project, page, 50, scopeFilter, typeFilter),
+      const [result, allowed] = await Promise.all([listAutomationAssetsPage(project, page, 50, scopeFilter, typeFilter,
+        reviewFilter, executionFilter, query),
         getAutomationPermissions(project)]);
       setPermissions(allowed);
       setItems(result.items);
@@ -162,7 +166,7 @@ export default function AutomationAssets() {
     }
     catch (error: any) { showToast(error.message || '加载自动化资产失败', 'error'); }
     finally { setLoading(false); }
-  }, [project, page, scopeFilter, typeFilter, showToast, selectionMode]);
+  }, [project, page, scopeFilter, typeFilter, reviewFilter, executionFilter, query, showToast, selectionMode]);
 
   useEffect(() => { refresh(); }, [refresh]);
   const detailHostRef = useCallback((node: HTMLTableCellElement | null) => setDetailHost(node), []);
@@ -329,6 +333,28 @@ export default function AutomationAssets() {
     return next;
   });
   const currentPageAllSelected = eligible.length > 0 && eligible.every(asset => Boolean(batchSelection[asset.id]));
+  const selectAllMatching = async () => {
+    setBusy(true);
+    try {
+      const next: Record<number, BatchSelection> = {};
+      let scanPage = 1;
+      let available = 0;
+      do {
+        const result = await listAutomationAssetsPage(project, scanPage, 100, scopeFilter, typeFilter,
+          reviewFilter, executionFilter, query);
+        result.items.forEach(asset => {
+          if (Object.keys(next).length < BATCH_LIMIT && !rowSelectionBlocker(asset, selectionMode, permissions)) {
+            next[asset.id] = batchSelectionOf(asset);
+          }
+        });
+        available = result.total;
+        scanPage += 1;
+      } while (Object.keys(next).length < BATCH_LIMIT && (scanPage - 1) * 100 < available);
+      setBatchSelection(next);
+      showToast(Object.keys(next).length ? `已选择全部 ${Object.keys(next).length} 项符合条件的资产` : '当前筛选下没有可执行此操作的资产', Object.keys(next).length ? 'success' : 'info');
+    } catch (error: any) { showToast(error.message || '批量选择失败', 'error'); }
+    finally { setBusy(false); }
+  };
   const batchPromote = async () => {
     const targets = selectedTargets();
     if (!targets.length || !window.confirm(`将 ${targets.length} 条个人草稿用例及其已验证映射提交为项目正式资产？提交后项目成员可见。`)) return;
@@ -402,6 +428,9 @@ export default function AutomationAssets() {
       <div className="flex flex-wrap gap-2">
         <select aria-label="资产类型" value={typeFilter} onChange={event => { setTypeFilter(event.target.value as 'ALL' | 'UI' | 'API'); setPage(1); clearBatchSelection(); }} className="rounded-lg border px-3 py-2 text-sm"><option value="ALL">全部类型</option><option value="UI">UI 自动化</option><option value="API">接口自动化</option></select>
         <select aria-label="升级层级" value={scopeFilter} onChange={event => { setScopeFilter(event.target.value as typeof scopeFilter); setPage(1); clearBatchSelection(); }} className="rounded-lg border px-3 py-2 text-sm"><option value="ALL">全部层级</option><option value="PROJECT">仅项目级</option><option value="REUSABLE">已发布复用级</option><option value="PENDING_SYSTEM">系统级待审核</option><option value="SYSTEM">系统级已生效</option></select>
+        <select aria-label="审核状态" value={reviewFilter} onChange={event => { setReviewFilter(event.target.value as typeof reviewFilter); setPage(1); clearBatchSelection(); }} className="rounded-lg border px-3 py-2 text-sm"><option value="ALL">全部审核状态</option><option value="PENDING">待审核</option><option value="APPROVED">已通过</option><option value="REJECTED">已舍弃</option></select>
+        <select aria-label="执行状态" value={executionFilter} onChange={event => { setExecutionFilter(event.target.value as typeof executionFilter); setPage(1); clearBatchSelection(); }} className="rounded-lg border px-3 py-2 text-sm"><option value="ALL">全部执行状态</option><option value="VERIFIED">已验证</option><option value="DRAFT">待验证</option><option value="DEGRADED">需要修复</option><option value="BLOCKED">已阻断</option><option value="ARCHIVED">已舍弃</option></select>
+        <input aria-label="检索资产" value={query} onChange={event => { setQuery(event.target.value); setPage(1); clearBatchSelection(); }} placeholder="用例编号、标题或资产 ID" className="min-w-[190px] rounded-lg border px-3 py-2 text-sm" />
         <select aria-label="批量操作" value={selectionMode} onChange={event => { setSelectionMode(event.target.value as SelectionMode); clearBatchSelection(); }} className="rounded-lg border px-3 py-2 text-sm">
           <option value="PROMOTE">① 草稿提交项目正式资产</option><option value="REVIEW">审核待审映射</option>
           <option value="PUBLISH">② 项目资产发布复用版</option><option value="SYSTEM">③ 复用版申请系统级</option>
@@ -412,6 +441,7 @@ export default function AutomationAssets() {
         {selectionMode === 'PUBLISH' && <button disabled={busy || checkedIds.length === 0} onClick={batchPublish} className="rounded-lg bg-blue-700 px-3 py-2 text-sm text-white disabled:opacity-50">批量发布复用版（{checkedIds.length}）</button>}
         {selectionMode === 'SYSTEM' && <button disabled={busy || checkedIds.length === 0} onClick={batchRequestSystem} className="rounded-lg bg-purple-700 px-3 py-2 text-sm text-white disabled:opacity-50">批量申请系统级审核（{checkedIds.length}）</button>}
         {selectionMode === 'SYSTEM_REVIEW' && <button disabled={busy || checkedIds.length === 0} onClick={batchApproveSystem} className="rounded-lg bg-green-700 px-3 py-2 text-sm text-white disabled:opacity-50">批量通过系统级申请（{checkedIds.length}）</button>}
+        <button disabled={busy || loading} onClick={selectAllMatching} className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">选择全部符合项</button>
         <button onClick={refresh} className="rounded-lg border px-3 py-2 text-sm">刷新</button>
       </div>
     </div>

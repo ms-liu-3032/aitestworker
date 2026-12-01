@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import type { CommandItem } from '../types';
+import AppIcon from './AppIcon';
 
 interface CommandPaletteProps {
   commands: CommandItem[];
@@ -60,20 +61,28 @@ export default function CommandPalette({ commands }: CommandPaletteProps) {
 
   return (
     <div
-      className="fixed inset-0 z-[100] animate-fade-in"
+      className="instrument-overlay fixed inset-0 z-[100] animate-fade-in"
       onClick={() => setCommandOpen(false)}
     >
-      <div className="absolute inset-0 bg-black/20 backdrop-blur-sm" />
-      <div className="relative mx-4 mt-20 w-auto max-w-2xl overflow-hidden rounded-xl bg-white shadow-lg sm:mx-auto sm:mt-32 sm:w-full">
-        <input
-          ref={inputRef}
-          type="text"
-          value={query}
-          onChange={e => { setQuery(e.target.value); setSelectedIndex(0); }}
-          placeholder="搜索项目、用例或输入命令..."
-          className="w-full border-none outline-none text-lg px-4 py-3 text-gray-900 placeholder:text-gray-400"
-          onClick={e => e.stopPropagation()}
-        />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="全局命令"
+        className="instrument-dialog relative mx-4 mt-20 w-auto max-w-2xl overflow-hidden sm:mx-auto sm:mt-32 sm:w-full"
+        onClick={e => e.stopPropagation()}
+      >
+        <div className="command-search-row">
+          <AppIcon name="search" size={16} />
+          <input
+            ref={inputRef}
+            type="search"
+            value={query}
+            onChange={e => { setQuery(e.target.value); setSelectedIndex(0); }}
+            placeholder="搜索项目、用例或输入命令..."
+            aria-label="搜索命令"
+          />
+          <kbd>ESC</kbd>
+        </div>
         <div className="max-h-[400px] overflow-y-auto border-t border-gray-200">
           {flatItems.length === 0 ? (
             <div className="px-4 py-8 text-center text-gray-400 text-sm">
@@ -84,7 +93,7 @@ export default function CommandPalette({ commands }: CommandPaletteProps) {
               let globalIdx = 0;
               return Object.entries(grouped).map(([group, items]) => (
                 <div key={group}>
-                  <div className="px-4 py-1.5 text-[11px] uppercase tracking-wider text-gray-400 font-semibold bg-gray-50">
+                  <div className="command-group-label">
                     {group}
                   </div>
                   {items.map(item => {
@@ -95,10 +104,7 @@ export default function CommandPalette({ commands }: CommandPaletteProps) {
                         key={item.id}
                         onClick={() => { item.action(); setCommandOpen(false); }}
                         onMouseEnter={() => setSelectedIndex(idx)}
-                        className={`
-                          flex w-full items-start justify-between gap-3 px-4 py-2.5 text-left text-sm transition-colors
-                          ${isSelected ? 'bg-gray-100' : 'hover:bg-gray-50'}
-                        `}
+                        className={`command-result ${isSelected ? 'selected' : ''}`}
                       >
                         <span className="min-w-0 break-words text-gray-900">{item.label}</span>
                         {item.shortcut && (

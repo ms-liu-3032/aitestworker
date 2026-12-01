@@ -41,8 +41,11 @@ public class AutomationAssetWebController {
     public ApiResponse<PageResult<AutomationAssetService.Asset>> page(@PathVariable Long projectId,
             @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "50") int size,
             @RequestParam(defaultValue = "ALL") String scope, @RequestParam(defaultValue = "ALL") String type,
+            @RequestParam(defaultValue = "ALL") String reviewStatus,
+            @RequestParam(defaultValue = "ALL") String executionStatus,
+            @RequestParam(defaultValue = "") String query,
             Authentication auth) {
-        return ApiResponse.ok(assets.page(projectId, page, size, scope, type,
+        return ApiResponse.ok(assets.page(projectId, page, size, scope, type, reviewStatus, executionStatus, query,
                 (CurrentUser) auth.getPrincipal()));
     }
 

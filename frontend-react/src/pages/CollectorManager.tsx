@@ -103,7 +103,7 @@ export default function CollectorManager() {
   ];
 
   return (
-    <div className="mx-auto max-w-[1000px] px-4 py-8 animate-fade-in sm:px-6">
+    <main id="main-content" tabIndex={-1} className="standalone-content mx-auto max-w-[1000px] animate-fade-in">
       {/* Header */}
       <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0">
@@ -240,6 +240,6 @@ export default function CollectorManager() {
           )}
         </div>
       </Drawer>
-    </div>
+    </main>
   );
 }

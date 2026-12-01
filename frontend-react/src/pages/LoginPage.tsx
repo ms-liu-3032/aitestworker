@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useApp } from '../context/AppContext';
+import AppIcon from '../components/AppIcon';
 
 export default function LoginPage() {
   const { login } = useAuth();
@@ -25,15 +26,15 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gray-50 px-4 py-8">
-      <div className="w-full max-w-sm rounded-2xl border border-gray-200 bg-white p-6 shadow-sm sm:p-8">
-        <div className="text-center mb-8">
-          <div className="w-12 h-12 bg-slate-900 text-white rounded-xl flex items-center justify-center text-xl font-bold mx-auto mb-4">
-            A
-          </div>
-          <h1 className="text-xl font-bold text-gray-900">AI Test Platform</h1>
-          <p className="text-sm text-gray-500 mt-1">智能测试平台</p>
-        </div>
+    <div className="auth-shell">
+      <section className="auth-brand-panel" aria-label="AITestWork 产品介绍">
+        <div className="auth-brand-name"><span className="brand-mark"><i /></span><span><strong>AITestWork</strong><small>Test Ops Platform</small></span></div>
+        <div className="auth-message"><span className="eyebrow">AI-ASSISTED TEST OPERATIONS</span><h1>让测试知识、用例与执行资产持续积累。</h1><p>从需求分析到 UI/API 自动化，在同一工作空间完成设计、执行、审核和跨项目复用。</p></div>
+        <div className="auth-capabilities"><span><AppIcon name="cube" size={14} />TOM 业务骨架</span><span><AppIcon name="book" size={14} />Wiki 业务知识</span><span><AppIcon name="route" size={14} />可复用自动化资产</span></div>
+      </section>
+      <section className="auth-form-panel">
+      <div className="auth-form-card">
+        <div className="mb-7"><span className="eyebrow">SECURE WORKSPACE</span><h2 className="mt-2 text-xl font-semibold text-gray-900">登录测试工作空间</h2><p className="mt-1 text-sm text-gray-500">使用 AITestWork 账号继续</p></div>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">用户名</label>
@@ -41,7 +42,8 @@ export default function LoginPage() {
               type="text"
               value={username}
               onChange={e => setUsername(e.target.value)}
-              className="w-full h-10 px-3 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:bg-white focus:border-gray-400 outline-none transition-all"
+              autoComplete="username"
+              className="instrument-input"
               placeholder="请输入用户名"
             />
           </div>
@@ -51,19 +53,20 @@ export default function LoginPage() {
               type="password"
               value={password}
               onChange={e => setPassword(e.target.value)}
-              className="w-full h-10 px-3 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:bg-white focus:border-gray-400 outline-none transition-all"
+              autoComplete="current-password"
+              className="instrument-input"
               placeholder="请输入密码"
             />
           </div>
           <button
             type="submit"
             disabled={loading}
-            className="w-full h-10 bg-slate-900 text-white text-sm font-semibold rounded-lg hover:bg-slate-800 transition-colors disabled:opacity-50"
+            className="instrument-primary w-full"
           >
             {loading ? '登录中...' : '登录'}
           </button>
         </form>
-      </div>
+      </div></section>
     </div>
   );
 }
