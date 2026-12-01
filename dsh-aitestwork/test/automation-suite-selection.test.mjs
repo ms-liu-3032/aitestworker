@@ -32,7 +32,8 @@ test('full-project selector pages through every asset and preflights injected UI
     assert.match(result[0].preflightError, /phone/)
     assert.equal(result[1].preflightError, undefined)
     assert.equal(paths.filter(path => path.includes('/page?')).length, 2)
-    const injected = await selectProjectAutomationAssets(binding, 5, { phone: 'test-phone' }, {})
+    const injected = await selectProjectAutomationAssets(binding, 5,
+      { phone: 'test-phone', sharedAccount: 'user1' }, {})
     assert.equal(injected[0].preflightError, undefined)
   } finally { globalThis.fetch = previous }
 })

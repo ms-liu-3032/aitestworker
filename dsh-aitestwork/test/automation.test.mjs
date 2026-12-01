@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { checkUiRuntimeParams, executeAutomationAsset } from '../dist/automation.js'
+import { checkUiRuntimeParams, executeAutomationAsset, runUiMapping } from '../dist/automation.js'
 
 const binding = { serverUrl: 'https://hub.example', agentToken: 'agent', userToken: 'user', userId: 9, connectionId: 3 }
 const mapping = { caseNo: 'TC-001', page: '/visit/newInvitation', steps: [
@@ -11,6 +11,10 @@ test('runtime data contract rejects aliases and overlong display data before bro
   const contract = { ...mapping, runtimeData: { visitorCompany: { required: true, maxLength: 8 } },
     steps: [{ type: 'fill', locator: { by: 'label', value: '单位' }, data: '${visitorCompany}' }] }
   assert.throws(() => checkUiRuntimeParams(contract, { company: '测试单位' }), /缺少 visitorCompany.*未知 company.*可用参数 visitorCompany/)
+  assert.doesNotThrow(() => checkUiRuntimeParams(contract,
+    { visitorCompany: '短名称', sharedAccount: 'user1' }, { allowUnrelated: true }))
+  assert.throws(() => checkUiRuntimeParams(contract,
+    { company: '测试单位', sharedAccount: 'user1' }, { allowUnrelated: true }), /缺少 visitorCompany.*未知 company/)
   assert.throws(() => checkUiRuntimeParams(contract, { visitorCompany: '超过八个字符的测试单位' }), /长度不能大于 8/)
   assert.doesNotThrow(() => checkUiRuntimeParams(contract, { visitorCompany: '短名称' }))
 })
@@ -18,6 +22,7 @@ test('runtime data contract rejects aliases and overlong display data before bro
 function environment({ failClick = false, failUpload = false, reviewStatus = 'APPROVED',
   assetStatus = 'VERIFIED', currentVersion = 1, latestVersion = 1, versionStatus = 'VERIFIED', caseMissing = false } = {}) {
   const calls = []
+  const reportInputs = []
   const target = { async waitFor() {}, async count() { return 1 }, async click() {
     calls.push('click')
     if (failClick) throw new Error(typeof failClick === 'string' ? failClick : 'Timeout waiting for locator')
@@ -32,7 +37,7 @@ function environment({ failClick = false, failUpload = false, reviewStatus = 'AP
     async start() { calls.push('start'); return { sessionId: 71 } },
     pageForAutomation() { return page },
     async stop() { calls.push('stop'); if (failUpload) throw new Error('HTTP 502') },
-    async writeLocalReport(input) { calls.push(`report:${input.storageStatus}`); return '/tmp/report-71.html' },
+    async writeLocalReport(input) { calls.push(`report:${input.storageStatus}`); reportInputs.push(input); return '/tmp/report-71.html' },
   }
   const fetchMock = async (url, options) => {
     calls.push(`${options.method}:${new URL(url).pathname}`)
@@ -41,7 +46,7 @@ function environment({ failClick = false, failUpload = false, reviewStatus = 'AP
       : { id: 91, result: failClick ? 'LOCATOR_FAILURE' : 'PASS' }
     return { ok: true, status: 200, json: async () => ({ success: true, data }) }
   }
-  return { calls, capture, fetchMock }
+  return { calls, reportInputs, capture, fetchMock }
 }
 
 test('unreviewed mapping cannot run routinely or start evidence capture', async () => {
@@ -77,7 +82,7 @@ test('degraded asset may validate its newer draft candidate explicitly', async (
 
 test('verified mapping runs from stored steps and records evidence-backed result', async () => {
   const previous = globalThis.fetch
-  const { calls, capture, fetchMock } = environment()
+  const { calls, reportInputs, capture, fetchMock } = environment()
   globalThis.fetch = fetchMock
   try {
     const result = await executeAutomationAsset(binding, capture, 18, 5, 'https://target.example')
@@ -87,7 +92,40 @@ test('verified mapping runs from stored steps and records evidence-backed result
     assert.equal(calls.includes('text:新增'), true)
     assert.equal(calls.includes('stop'), true)
     assert.equal(calls.includes('POST:/api/aitestwork/dsh/tools/projects/18/automation-assets/5/runs'), true)
+    assert.equal(result.executionState, 'COMPLETED')
+    assert.equal(result.completedStepCount, 1)
+    assert.equal(reportInputs[0].executionState, 'COMPLETED')
+    assert.equal(reportInputs[0].completedStepCount, 1)
   } finally { globalThis.fetch = previous }
+})
+
+test('an action-side failure after dispatch is interrupted, not not-started', async () => {
+  const previous = globalThis.fetch
+  const { calls, reportInputs, capture, fetchMock } = environment({ failClick: 'Application rejected click after dispatch' })
+  globalThis.fetch = fetchMock
+  try {
+    const result = await executeAutomationAsset(binding, capture, 18, 5, 'https://target.example')
+    assert.equal(calls.filter(call => call === 'click').length, 1)
+    assert.equal(result.result, 'OTHER_FAILURE')
+    assert.equal(result.executionState, 'INTERRUPTED')
+    assert.equal(result.completedStepCount, 0)
+    assert.equal(reportInputs[0].executionState, 'INTERRUPTED')
+    assert.equal(reportInputs[0].completedStepCount, 0)
+  } finally { globalThis.fetch = previous }
+})
+
+test('a required pre-action log failure remains not-started', async () => {
+  const page = { goto: async () => ({ status: () => 200 }), url: () => 'https://target.example/visit',
+    getByText: () => ({ waitFor: async () => {}, click: async () => assert.fail('action must not run') }),
+    locator: () => ({ innerText: async () => '' }) }
+  const result = await runUiMapping(page, { ...mapping,
+    steps: [{ ...mapping.steps[0], waitForResponse: { path: '/api/invitations' } }],
+    logAssertions: [{ id: 'invite-created', stepIndex: 0, required: true,
+      serviceName: 'visitor', purpose: 'BUSINESS_EVENT', expected: 'created' }] },
+  new URL('https://target.example/visit'))
+  assert.equal(result.result, 'ENVIRONMENT_FAILURE')
+  assert.equal(result.executionState, 'NOT_STARTED')
+  assert.equal(result.completedStepCount, 0)
 })
 
 test('locator failure is eligible for heal; failed evidence upload leaves run pending', async () => {

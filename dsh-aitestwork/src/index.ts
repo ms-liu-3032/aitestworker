@@ -106,7 +106,7 @@ export function apply(ctx: Context) {
   const automationSuites = new AutomationSuiteStore(automationFlows)
   async function runAITestWorkUiLocal(binding: Binding, projectId: number, assetId: number,
     targetUrl: string, params: Record<string, string>, versionNo?: number,
-    headless = false, caseTitle?: string): Promise<Execution> {
+    headless = false, caseTitle?: string, allowUnrelatedParams = false): Promise<Execution> {
     const base = `${projectPath(projectId)}/automation-assets/${assetId}`
     const asset = await callApi<{ assetType: string; status: string; reviewStatus: string;
       caseMissing?: boolean; caseStale?: boolean; currentVersion: number; latestVersion: number }>(binding, base)
@@ -120,9 +120,9 @@ export function apply(ctx: Context) {
       throw new Error('日常复跑须先验证并审核；首次验证请指定 versionNo')
     const version = await callApi<{ status: string; mapping: Mapping }>(binding, `${base}/versions/${selected}`)
     if (version.status === 'REJECTED') throw new Error('映射版本已被拒绝')
-    checkUiRuntimeParams(version.mapping, params)
+    checkUiRuntimeParams(version.mapping, params, { allowUnrelated: allowUnrelatedParams })
     return await offlineAutomation.run(version.mapping, targetUrl, params, headless, caseTitle,
-      { projectId, assetId, versionNo: selected }) as Execution
+      { projectId, assetId, versionNo: selected }, allowUnrelatedParams) as Execution
   }
   async function assetScenario(projectId: number, assetId: number) {
     const binding = await currentBinding(ctx)
@@ -240,7 +240,7 @@ export function apply(ctx: Context) {
       try {
         await automationFlows.execute(flow, () => item.kind === 'UI'
           ? runAITestWorkUiLocal(binding, suite.projectId, item.assetId, item.targetOrigin,
-            params, undefined, headless, item.scenario)
+            params, undefined, headless, item.scenario, true)
           : executeApiAutomationAsset(binding, suite.projectId, item.assetId, item.targetOrigin,
             params, undefined, undefined, adminLogs, item.scenario, true), binding)
       } catch { /* The flow ledger retains the failed node; continue the fixed inventory. */ }

@@ -83,7 +83,8 @@ export function requiredUiParams(mapping: Mapping): string[] {
   return [...names].sort()
 }
 
-export function checkUiRuntimeParams(mapping: Mapping, params: Record<string, string>): void {
+export function checkUiRuntimeParams(mapping: Mapping, params: Record<string, string>,
+  options: { allowUnrelated?: boolean } = {}): void {
   validateLocalMapping(mapping)
   const referenced = requiredUiParams(mapping)
   const declared = Object.keys(mapping.runtimeData || {})
@@ -91,7 +92,7 @@ export function checkUiRuntimeParams(mapping: Mapping, params: Record<string, st
   const missing = [...new Set([...referenced, ...declared.filter(name => mapping.runtimeData?.[name]?.required)])]
     .filter(name => typeof params[name] !== 'string')
   const unknown = Object.keys(params).filter(name => !allowed.includes(name))
-  if (missing.length || unknown.length) {
+  if (missing.length || (unknown.length && !options.allowUnrelated)) {
     throw new Error(`运行参数契约不匹配：${missing.length ? `缺少 ${missing.join('、')}` : ''}${missing.length && unknown.length ? '；' : ''}${unknown.length ? `未知 ${unknown.join('、')}` : ''}；可用参数 ${allowed.join('、') || '无'}`)
   }
   for (const [name, rule] of Object.entries(mapping.runtimeData || {})) {
@@ -206,6 +207,7 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
   let stage: 'NAVIGATION' | 'PRECONDITION' | 'STEP' | 'ASSERTION' = 'NAVIGATION'
   let fixedWaitTotalMs = 0
   let completedStepCount = 0
+  let actionAttempted = false
   try {
     if (mapping.navigation) {
       const entryUrl = resolveTargetPage(pageUrl.origin, mapping.navigation.entryPage)
@@ -257,7 +259,9 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
           throw new Error('wait 仅接受 type 和 timeoutMs，等待时长须为 100-30000 毫秒')
         fixedWaitTotalMs += step.timeoutMs!
         if (fixedWaitTotalMs > 60_000) throw new Error('固定等待总时长不能超过 60000 毫秒')
+        actionAttempted = true
         await page.waitForTimeout(step.timeoutMs!)
+        completedStepCount++
         continue
       }
       const candidates = [step.locator!, ...(step.locator!.fallback || [])]
@@ -266,11 +270,13 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
           const targetLocator = locator(page, runtimeLocator(candidates[attempt], params))
           if (step.type === 'waitFor') {
             const timeout = step.timeout || 15_000
+            actionAttempted = true
             if (step.expected !== undefined) await targetLocator.filter({ hasText: resolveData(step.expected, params) }).waitFor({ state: 'visible', timeout })
             else await targetLocator.waitFor({ state: step.state || 'visible', timeout })
             break
           }
           await targetLocator.waitFor({ state: 'visible', timeout: step.waitBefore || 15_000 })
+          actionAttempted = true
           observation = await performStep(page, targetLocator, step, data, !!mapping.logAssertions?.some(rule => rule.stepIndex === index))
           break
         } catch (error) {
@@ -314,13 +320,13 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
   logs.discard()
   return { result, failureStepIndex, failureReason: reason, failureContext, logEvidence: logs.evidence,
     completedStepCount, executionState: result === 'PASS' || stage === 'ASSERTION' ? 'COMPLETED'
-      : completedStepCount === 0 ? 'NOT_STARTED' : 'INTERRUPTED' }
+      : actionAttempted || completedStepCount > 0 ? 'INTERRUPTED' : 'NOT_STARTED' }
 }
 
 /** Executes a stored mapping directly. The agent is called only if a failed locator needs a proposed heal. */
 export async function executeAutomationAsset(binding: Binding, capture: CaptureRuntime, projectId: number,
   assetId: number, targetUrl: string, params: Record<string, string> = {}, requestedVersion?: number,
-  headless = false, adminLogs?: AdminLogRuntime, caseTitle?: string) {
+  headless = false, adminLogs?: AdminLogRuntime, caseTitle?: string, allowUnrelatedParams = false) {
   const base = `${projectPath(projectId)}/automation-assets/${assetId}`
   const asset = await callApi<Asset>(binding, base)
   if (asset.assetType === 'API') throw new Error('该资产是接口映射，请使用接口执行工具')
@@ -332,7 +338,7 @@ export async function executeAutomationAsset(binding: Binding, capture: CaptureR
     throw new Error('归属用例已有新版本，请项目管理者修订执行映射，不能直接复跑旧版本')
   }
   const version = await callApi<Version>(binding, `${base}/versions/${versionNo}`)
-  checkUiRuntimeParams(version.mapping, params)
+  checkUiRuntimeParams(version.mapping, params, { allowUnrelated: allowUnrelatedParams })
   if (requestedVersion === undefined && asset.status !== 'VERIFIED') {
     throw new Error('只有已验证映射允许日常直接复跑；首次验证或自愈候选须明确版本号')
   }
@@ -352,7 +358,8 @@ export async function executeAutomationAsset(binding: Binding, capture: CaptureR
     mappingRun = await runUiMapping(capture.pageForAutomation(binding, projectId, captureRun.sessionId),
       version.mapping, pageUrl, params, adminLogs)
   } catch (error) {
-    mappingRun = { result: 'ENVIRONMENT_FAILURE', failureReason: failureReason(error) }
+    mappingRun = { result: 'ENVIRONMENT_FAILURE', failureReason: failureReason(error),
+      executionState: 'NOT_STARTED', completedStepCount: 0 }
   }
   const { result, failureStepIndex, failureReason: reason, failureContext } = mappingRun
   const runPayload: RunPayload = { requestKey: randomUUID(), versionNo, result,
@@ -364,7 +371,8 @@ export async function executeAutomationAsset(binding: Binding, capture: CaptureR
         caseNo: version.mapping.caseNo, caseTitle, versionNo, sessionId: captureRun.sessionId, result,
         durationMs: runPayload.durationMs, stepCount: version.mapping.steps.length,
         assertionCount: version.mapping.assertions.length, failureStepIndex,
-        failureReason: reason, storageStatus, startedAt: started, logEvidence: mappingRun.logEvidence }) }
+        failureReason: reason, storageStatus, startedAt: started, logEvidence: mappingRun.logEvidence,
+        executionState: mappingRun.executionState, completedStepCount: mappingRun.completedStepCount }) }
     } catch (error) {
       return { reportError: failureReason(error) }
     }
@@ -379,6 +387,7 @@ export async function executeAutomationAsset(binding: Binding, capture: CaptureR
     const report = await localReport('EVIDENCE_PENDING')
     return { status: 'EVIDENCE_PENDING', assetId, sessionId: captureRun.sessionId,
       result, failureReason: reason, failureContext, runPayload, uploadError: failureReason(error),
+      executionState: mappingRun.executionState, completedStepCount: mappingRun.completedStepCount,
       windowCloseError: capture.windowCloseError?.(captureRun.sessionId),
       browserWindowClosed: capture.windowClosed?.(captureRun.sessionId), ...report }
   }
@@ -389,10 +398,12 @@ export async function executeAutomationAsset(binding: Binding, capture: CaptureR
     const report = await localReport('RUN_WRITE_PENDING')
     return { status: 'RUN_WRITE_PENDING', assetId, sessionId: captureRun.sessionId,
       result, failureReason: reason, failureContext, runPayload, writeError: failureReason(error),
+      executionState: mappingRun.executionState, completedStepCount: mappingRun.completedStepCount,
       windowCloseError, browserWindowClosed, ...report }
   }
   const report = await localReport('RECORDED')
   return { status: 'RECORDED', assetId, sessionId: captureRun.sessionId, result, run: stored,
     selfHealAllowed: result === 'LOCATOR_FAILURE', failureStepIndex, failureReason: reason,
-    failureContext, windowCloseError, browserWindowClosed, ...report }
+    failureContext, executionState: mappingRun.executionState,
+    completedStepCount: mappingRun.completedStepCount, windowCloseError, browserWindowClosed, ...report }
 }

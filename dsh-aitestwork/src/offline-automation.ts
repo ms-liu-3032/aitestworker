@@ -20,9 +20,10 @@ export class OfflineAutomation {
 
   async run(mapping: Mapping, targetUrl: string, params: Record<string, string> = {},
             headless = false, caseTitle?: string,
-            asset?: { projectId: number; assetId: number; versionNo: number }): Promise<Record<string, unknown>> {
+            asset?: { projectId: number; assetId: number; versionNo: number },
+            allowUnrelatedParams = false): Promise<Record<string, unknown>> {
     if (this.active) throw new Error('已有本地 UI 自动化正在执行，请等待结束')
-    checkUiRuntimeParams(mapping, params)
+    checkUiRuntimeParams(mapping, params, { allowUnrelated: allowUnrelatedParams })
     if (Object.values(params).some(value => typeof value !== 'string')) throw new Error('运行时测试数据必须是字符串')
     const pageUrl = resolveTargetPage(targetUrl, mapping.page)
     const browser = this.providedManager ? null : resolveBrowser(DEFAULT_CONFIG, process.platform)

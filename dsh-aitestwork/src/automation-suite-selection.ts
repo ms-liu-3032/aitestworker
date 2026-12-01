@@ -37,7 +37,7 @@ export async function selectProjectAutomationAssets(binding: Binding, projectId:
       try {
         const version = await callApi<{ mapping: Mapping }>(binding,
           `${projectPath(projectId)}/automation-assets/${asset.id}/versions/${asset.currentVersion}`)
-        checkUiRuntimeParams(version.mapping, params)
+        checkUiRuntimeParams(version.mapping, params, { allowUnrelated: true })
       } catch (error) { preflightError = error instanceof Error ? error.message : String(error) }
     }
     return { asset, params, preflightError }

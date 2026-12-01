@@ -25,6 +25,8 @@ test('fixed wait pauses between actions without requiring a locator', async () =
   const result = await runUiMapping(page, mapping, new URL('https://example.test/'))
   assert.equal(result.result, 'PASS', result.failureReason)
   assert.deepEqual(calls, ['click', 'wait:500', 'click'])
+  assert.equal(result.executionState, 'COMPLETED')
+  assert.equal(result.completedStepCount, 3)
 })
 
 test('fixed wait rejects invalid duration, locator and excessive cumulative delay', () => {
