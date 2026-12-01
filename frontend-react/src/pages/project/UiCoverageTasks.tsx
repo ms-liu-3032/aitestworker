@@ -137,4 +137,3 @@ export default function UiCoverageTasks() {
 function Pager({ page, pages, onPage }: { page: number; pages: number; onPage: (page: number) => void }) {
   return <div className="mt-3 flex items-center justify-end gap-2 text-sm"><span className="text-gray-500">第 {page}/{pages} 页</span><button disabled={page <= 1} onClick={() => onPage(page - 1)} className="rounded border px-3 py-1 disabled:opacity-40">上一页</button><button disabled={page >= pages} onClick={() => onPage(page + 1)} className="rounded border px-3 py-1 disabled:opacity-40">下一页</button></div>;
 }
-

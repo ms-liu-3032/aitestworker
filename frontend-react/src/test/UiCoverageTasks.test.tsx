@@ -50,4 +50,3 @@ describe('UiCoverageTasks', () => {
     expect(apiMocks.listUiCoverageTasks).toHaveBeenLastCalledWith(1, 2, 10);
   });
 });
-
