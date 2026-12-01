@@ -1270,6 +1270,35 @@ public class AutomationAssetService {
         if (mapping.path("schemaVersion").asInt(-1) == 2
                 && !Set.of("READ", "CREATE", "UPDATE", "DELETE").contains(intent))
             throw new BusinessException("schemaVersion 2 映射必须声明 READ/CREATE/UPDATE/DELETE 意图");
+        JsonNode runtimeData = mapping.path("runtimeData");
+        if (!runtimeData.isMissingNode()) {
+            if (!runtimeData.isObject() || runtimeData.size() > 50)
+                throw new BusinessException("运行参数契约须为至多 50 项的对象");
+            var names = runtimeData.fields();
+            while (names.hasNext()) {
+                var entry = names.next();
+                String name = entry.getKey();
+                JsonNode rule = entry.getValue();
+                if (!name.matches("[A-Za-z][A-Za-z0-9_]*") || !rule.isObject())
+                    throw new BusinessException("运行参数契约名称或配置无效");
+                rule.fieldNames().forEachRemaining(field -> {
+                    if (!Set.of("required", "minLength", "maxLength", "pattern", "description").contains(field))
+                        throw new BusinessException("运行参数契约含不支持字段：" + field);
+                });
+                int min = rule.has("minLength") ? rule.path("minLength").asInt(-1) : 0;
+                int max = rule.has("maxLength") ? rule.path("maxLength").asInt(-1) : 500;
+                if (rule.has("required") && !rule.path("required").isBoolean()
+                        || rule.has("minLength") && (!rule.path("minLength").isIntegralNumber() || min < 0 || min > 500)
+                        || rule.has("maxLength") && (!rule.path("maxLength").isIntegralNumber() || max < 1 || max > 500)
+                        || min > max || rule.has("description") && (!rule.path("description").isTextual()
+                            || rule.path("description").asText().length() > 200)
+                        || rule.has("pattern") && (!rule.path("pattern").isTextual()
+                            || rule.path("pattern").asText().isBlank() || rule.path("pattern").asText().length() > 128))
+                    throw new BusinessException("运行参数 " + name + " 的契约无效");
+                if (rule.has("pattern")) try { java.util.regex.Pattern.compile(rule.path("pattern").asText()); }
+                catch (java.util.regex.PatternSyntaxException e) { throw new BusinessException("运行参数 " + name + " 的正则无效"); }
+            }
+        }
         JsonNode navigation = mapping.path("navigation");
         if (!navigation.isMissingNode()) {
             String entryPage = text(navigation, "entryPage");

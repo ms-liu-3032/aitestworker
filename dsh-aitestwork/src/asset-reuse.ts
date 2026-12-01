@@ -8,7 +8,7 @@ type CaseSummary = { id: number; caseNo: string; caseTitle: string; moduleName: 
 type Mapping = { caseNo: string; page: string; steps: Record<string, unknown>[];
   assertions: Record<string, unknown>[]; logAssertions?: Record<string, unknown>[]; [key: string]: unknown }
 type Version = { mapping: Mapping; status: string; versionNo: number }
-export type MappingEdit = { operation: 'replace' | 'insert' | 'remove'; section: 'page' | 'schemaVersion' | 'intent' | 'preconditions' | 'mutationProof' | 'navigation' | 'steps' | 'assertions' | 'logAssertions';
+export type MappingEdit = { operation: 'replace' | 'insert' | 'remove'; section: 'page' | 'schemaVersion' | 'intent' | 'runtimeData' | 'preconditions' | 'mutationProof' | 'navigation' | 'steps' | 'assertions' | 'logAssertions';
   index?: number; value?: unknown }
 
 function terms(value: string): string[] {
@@ -85,8 +85,8 @@ export function applyMappingEdits(source: Mapping, edits: MappingEdit[], targetC
   if (!Array.isArray(mapping.steps) || !Array.isArray(mapping.assertions)) throw new Error('原映射缺少步骤或断言')
   for (const edit of edits) {
     if (!edit || !['replace', 'insert', 'remove'].includes(edit.operation)
-        || !['page', 'schemaVersion', 'intent', 'preconditions', 'mutationProof', 'navigation', 'steps', 'assertions', 'logAssertions'].includes(edit.section)) throw new Error('映射差异操作无效')
-    if (edit.section === 'navigation' || edit.section === 'mutationProof') {
+        || !['page', 'schemaVersion', 'intent', 'runtimeData', 'preconditions', 'mutationProof', 'navigation', 'steps', 'assertions', 'logAssertions'].includes(edit.section)) throw new Error('映射差异操作无效')
+    if (edit.section === 'navigation' || edit.section === 'mutationProof' || edit.section === 'runtimeData') {
       if (edit.index !== undefined || edit.operation === 'insert'
           || (edit.operation === 'replace' && (!edit.value || typeof edit.value !== 'object'
             || Array.isArray(edit.value)))) throw new Error(`${edit.section} 只允许整体替换或移除`)

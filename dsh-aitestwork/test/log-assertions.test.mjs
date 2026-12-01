@@ -136,6 +136,21 @@ test('UI response observation feeds the same saved rule and fails overall if log
   }
 })
 
+test('optional log evidence never blocks the UI action when the log platform is unavailable', async () => {
+  let clicked = 0
+  const target = { async waitFor() {}, async count() { return 1 }, async click() { clicked++ } }
+  const page = { goto: async () => ({ status: () => 200 }), url: () => 'https://target.example/vsk/main/',
+    waitForResponse: async () => ({ headerValue: async () => null, body: async () => Buffer.from('{}') }),
+    getByText: () => target, locator: () => ({ innerText: async () => '完成' }) }
+  const ui = { caseNo: 'TC-OPTIONAL-LOG', page: '/vsk/main/', steps: [{ type: 'click', locator: { by: 'text', value: '提交' },
+    waitForResponse: { path: '/api/submit' } }], assertions: [{ by: 'text', value: '完成' }],
+    logAssertions: [{ ...rule, required: false, stepIndex: 0 }] }
+  const result = await runUiMapping(page, ui, new URL('https://target.example/vsk/main/'))
+  assert.equal(clicked, 1)
+  assert.equal(result.result, 'PASS')
+  assert.equal(result.logEvidence[0].result, 'INCONCLUSIVE')
+})
+
 
 test('rule reuse preserves frozen expectations; explicit log edits produce a separate mapping', () => {
   const source = { ...mapping, page: '/vsk/main/' }

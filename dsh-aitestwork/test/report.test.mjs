@@ -3,10 +3,16 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { selectAutomationResultImage, writeLocalAutomationReport, writeLocalApiAutomationReport } from '../dist/report.js'
+import { executionImageLabel, selectAutomationResultImage, writeLocalAutomationReport, writeLocalApiAutomationReport } from '../dist/report.js'
 
 const pixel = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9l4xAAAAAASUVORK5CYII=', 'base64')
+
+test('interrupted screenshots are not presented as result evidence', () => {
+  assert.equal(executionImageLabel('NOT_STARTED', '结果帧'), '动作前阻断现场（不是结果证据）')
+  assert.equal(executionImageLabel('INTERRUPTED', '结果帧'), '中断前状态（不是结果证据）')
+  assert.equal(executionImageLabel('COMPLETED', '结果帧'), '结果帧')
+})
 
 test('result image priority is stop frame, screencast tail, then action tail', async () => {
   const root = await mkdtemp(join(tmpdir(), 'aitest-result-frame-'))

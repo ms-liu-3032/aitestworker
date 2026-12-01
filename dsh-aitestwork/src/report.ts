@@ -35,6 +35,8 @@ export type LocalReportInput = {
   assertionCount: number
   failureStepIndex?: number
   failureReason?: string
+  executionState?: 'NOT_STARTED' | 'INTERRUPTED' | 'COMPLETED'
+  completedStepCount?: number
   storageStatus: 'RECORDED' | 'EVIDENCE_PENDING' | 'RUN_WRITE_PENDING' | 'LOCAL_ONLY' | 'LOCAL_CAPTURE_INCOMPLETE'
   logEvidence?: LogEvidence[]
   startedAt: number
@@ -63,6 +65,11 @@ export type SuiteReportItem = { assetId: number; caseNo: string; caseTitle: stri
   result: string; status: string; runId?: number; sessionId?: number; reportPath?: string; reason?: string }
 
 type ReportImage = { path: string; name: string; size: number; time: number; label: string }
+
+export function executionImageLabel(state: LocalReportInput['executionState'], fallback: string): string {
+  return state === 'NOT_STARTED' ? '动作前阻断现场（不是结果证据）'
+    : state === 'INTERRUPTED' ? '中断前状态（不是结果证据）' : fallback
+}
 
 async function imageFile(path: string, name: string, label: string): Promise<ReportImage | undefined> {
   const info = await stat(path).catch(() => null)
@@ -204,7 +211,8 @@ export async function writeLocalAutomationReport(captureRoot: string, input: Loc
     const data = await readFile(resultImage.path)
     embeddedBytes += data.length
     const mime = resultImage.name.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg'
-    figures.push(`<figure><img src="data:${mime};base64,${data.toString('base64')}" alt="执行结果截图"><figcaption>${escapeHtml(resultImage.label)} · ${escapeHtml(resultImage.name)}</figcaption></figure>`)
+    const label = executionImageLabel(input.executionState, resultImage.label)
+    figures.push(`<figure><img src="data:${mime};base64,${data.toString('base64')}" alt="执行现场截图"><figcaption>${escapeHtml(label)} · ${escapeHtml(resultImage.name)}</figcaption></figure>`)
   }
   for (const item of samples) {
     if (item.path === resultImage?.path) continue
@@ -220,7 +228,7 @@ export async function writeLocalAutomationReport(captureRoot: string, input: Loc
   const failedStep = input.failureStepIndex === undefined ? '无' : String(input.failureStepIndex + 1)
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${input.storageStatus.startsWith('LOCAL_') ? '本地' : 'AITestWork'} 测试报告 ${escapeHtml(input.caseNo)}</title>${reportStyle}</head><body>
 <h1>${input.storageStatus.startsWith('LOCAL_') ? '本地 UI 自动化测试报告' : 'AITestWork UI 自动化测试报告'}</h1><p class="${input.result === 'PASS' ? 'pass' : 'fail'}"><strong>${verdict}</strong> · ${escapeHtml(input.result)}</p>
-<div class="summary">${summaryCard('测试用例', input.caseTitle || input.caseNo, input.projectId === undefined ? `本地用例 · v${input.versionNo}` : `项目 ${input.projectId} · 资产 ${input.assetId} · v${input.versionNo}`)}${summaryCard('执行耗时', `${(input.durationMs / 1000).toFixed(2)} 秒`, `${input.stepCount} 个步骤 · ${input.assertionCount} 个断言 · 失败步骤 ${failedStep}`)}${summaryCard('开始时间', localTime(input.startedAt), `采集会话 ${input.sessionId}`)}${summaryCard(input.storageStatus.startsWith('LOCAL_') ? '保存状态' : '回写状态', storageLabel(input.storageStatus), `原始截图 ${images.length} 张 · 展示 ${figures.length} 张`)}</div>
+<div class="summary">${summaryCard('测试用例', input.caseTitle || input.caseNo, input.projectId === undefined ? `本地用例 · v${input.versionNo}` : `项目 ${input.projectId} · 资产 ${input.assetId} · v${input.versionNo}`)}${summaryCard('执行耗时', `${(input.durationMs / 1000).toFixed(2)} 秒`, `${input.stepCount} 个步骤 · 已完成 ${input.completedStepCount ?? 0} 个 · ${input.assertionCount} 个断言 · 失败步骤 ${failedStep}`)}${summaryCard('执行进度', input.executionState === 'NOT_STARTED' ? '动作未开始' : input.executionState === 'INTERRUPTED' ? '执行中断' : '动作已完成', `开始时间 ${localTime(input.startedAt)} · 采集会话 ${input.sessionId}`)}${summaryCard(input.storageStatus.startsWith('LOCAL_') ? '保存状态' : '回写状态', storageLabel(input.storageStatus), `原始截图 ${images.length} 张 · 展示 ${figures.length} 张`)}</div>
 ${failure}<h2>运行截图 <small>按采集时间排序 · ${figures.length}/${images.length} 张</small></h2>${figures.length ? `<div class="gallery">${figures.join('\n')}</div>` : '<p>本次采集没有可嵌入的截图；请检查本地采集目录。</p>'}
 <small>${input.storageStatus.startsWith('LOCAL_') ? '报告和 Playwright 原始证据仅保存在本机；后台仅接收运行结果与文件摘要。' : '报告和截图保存在本机；运行结果摘要回写状态以实际接口结果为准。'}</small>${logSummary(input)}</body></html>`
   const path = join(sessionDir, 'report.pdf')

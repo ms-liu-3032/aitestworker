@@ -58,6 +58,7 @@ export class OfflineAutomation {
         ...asset, caseNo: mapping.caseNo, caseTitle, versionNo: asset?.versionNo || 1, sessionId, result: execution.result,
         durationMs, stepCount: mapping.steps.length, assertionCount: mapping.assertions.length,
         failureStepIndex: execution.failureStepIndex, failureReason: execution.failureReason,
+        executionState: execution.executionState, completedStepCount: execution.completedStepCount,
         storageStatus: status, startedAt, logEvidence: execution.logEvidence,
       })
     } catch (error) { reportError = error instanceof Error ? error.message : String(error) }
@@ -65,6 +66,7 @@ export class OfflineAutomation {
       projectId: asset?.projectId, assetId: asset?.assetId, versionNo: asset?.versionNo,
       caseTitle, targetOrigin: pageUrl.origin, startedAt, result: execution.result, durationMs,
       failureStepIndex: execution.failureStepIndex,
+      executionState: execution.executionState, completedStepCount: execution.completedStepCount,
       coverageProof: coverageProof(mapping),
       logEvidence: execution.logEvidence, failureReason: execution.failureReason, failureContext: execution.failureContext,
       reportPath, reportError, captureError, windowCloseError,

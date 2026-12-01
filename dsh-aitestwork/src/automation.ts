@@ -15,8 +15,10 @@ type Step = { type: 'click' | 'fill' | 'press' | 'select' | 'check' | 'uncheck' 
 type Assertion = LocatorSpec & { locator?: LocatorSpec; expected?: string; match?: 'contains' | 'equals';
   timeout?: number; waitBefore?: number; state?: 'visible' | 'hidden'; evidence?: 'STATE' | 'RESULT' | 'MESSAGE' }
 type MutationProof = { changeStepIndexes: number[]; submitStepIndex: number; assertionIndexes: number[] }
+type RuntimeDataRule = { required?: boolean; minLength?: number; maxLength?: number; pattern?: string; description?: string }
 export type Mapping = { schemaVersion?: number; caseNo: string; page: string; intent?: 'READ' | 'CREATE' | 'UPDATE' | 'DELETE';
-  preconditions?: Assertion[]; steps: Step[]; assertions: Assertion[]; mutationProof?: MutationProof; logAssertions?: LogRule[];
+  runtimeData?: Record<string, RuntimeDataRule>; preconditions?: Assertion[]; steps: Step[]; assertions: Assertion[];
+  mutationProof?: MutationProof; logAssertions?: LogRule[];
   navigation?: { entryPage: string; steps: Step[]; arrival: LocatorSpec };
   uiCoverage?: { ruleCode: string; fieldKey: string; role: 'POSITIVE' | 'NEGATIVE'; fieldStepIndex: number;
     submitStepIndex: number; errorAssertionIndex?: number; noSuccessAssertionIndex?: number };
@@ -30,7 +32,8 @@ type BrowserPage = ReturnType<CaptureRuntime['pageForAutomation']>
 type BrowserLocator = ReturnType<BrowserPage['locator']>
 
 export type UiMappingResult = { result: string; logEvidence?: LogEvidence[]; failureStepIndex?: number; failureReason?: string;
-  failureContext?: { url: string; body: string } }
+  failureContext?: { url: string; body: string }; executionState?: 'NOT_STARTED' | 'INTERRUPTED' | 'COMPLETED';
+  completedStepCount?: number }
 
 export function resolveTargetPage(targetUrl: string, pagePath: string): URL {
   const target = new URL(targetUrl)
@@ -75,14 +78,29 @@ export function requiredUiParams(mapping: Mapping): string[] {
     } else if (Array.isArray(value)) value.forEach(visit)
     else if (value && typeof value === 'object') Object.values(value).forEach(visit)
   }
-  visit(mapping)
+  const { runtimeData: _runtimeData, ...executable } = mapping
+  visit(executable)
   return [...names].sort()
 }
 
 export function checkUiRuntimeParams(mapping: Mapping, params: Record<string, string>): void {
   validateLocalMapping(mapping)
-  const missing = requiredUiParams(mapping).filter(name => typeof params[name] !== 'string')
-  if (missing.length) throw new Error(`缺少运行时测试数据参数：${missing.join('、')}`)
+  const referenced = requiredUiParams(mapping)
+  const declared = Object.keys(mapping.runtimeData || {})
+  const allowed = declared.length ? declared : referenced
+  const missing = [...new Set([...referenced, ...declared.filter(name => mapping.runtimeData?.[name]?.required)])]
+    .filter(name => typeof params[name] !== 'string')
+  const unknown = Object.keys(params).filter(name => !allowed.includes(name))
+  if (missing.length || unknown.length) {
+    throw new Error(`运行参数契约不匹配：${missing.length ? `缺少 ${missing.join('、')}` : ''}${missing.length && unknown.length ? '；' : ''}${unknown.length ? `未知 ${unknown.join('、')}` : ''}；可用参数 ${allowed.join('、') || '无'}`)
+  }
+  for (const [name, rule] of Object.entries(mapping.runtimeData || {})) {
+    const value = params[name]
+    if (value === undefined) continue
+    if (rule.minLength !== undefined && value.length < rule.minLength) throw new Error(`运行参数 ${name} 长度不能小于 ${rule.minLength}`)
+    if (rule.maxLength !== undefined && value.length > rule.maxLength) throw new Error(`运行参数 ${name} 长度不能大于 ${rule.maxLength}`)
+    if (rule.pattern && !new RegExp(rule.pattern).test(value)) throw new Error(`运行参数 ${name} 不符合映射约束`)
+  }
 }
 
 function runtimeLocator(spec: LocatorSpec, params: Record<string, string>): LocatorSpec {
@@ -176,7 +194,7 @@ async function performStep(page: BrowserPage, target: BrowserLocator, step: Step
   return { headers, body }
 }
 
-/** One Playwright action/assertion path shared by AITestWork-backed and local-only runs. */
+/** One Playwright action/assertion path shared by Work-backed and local-only runs. */
 export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl: URL,
   params: Record<string, string> = {}, adminLogs?: AdminLogRuntime): Promise<UiMappingResult> {
   if (mapping.logAssertions?.length && adminLogs) adminLogs.useTarget(pageUrl.href)
@@ -187,6 +205,7 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
   let failureContext: { url: string; body: string } | undefined
   let stage: 'NAVIGATION' | 'PRECONDITION' | 'STEP' | 'ASSERTION' = 'NAVIGATION'
   let fixedWaitTotalMs = 0
+  let completedStepCount = 0
   try {
     if (mapping.navigation) {
       const entryUrl = resolveTargetPage(pageUrl.origin, mapping.navigation.entryPage)
@@ -259,6 +278,7 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
         }
       }
       if (mapping.logAssertions?.some(rule => rule.stepIndex === index)) await logs.afterStep(index, observation || { headers: {} })
+      completedStepCount++
     }
     failureStepIndex = undefined
     stage = 'ASSERTION'
@@ -292,7 +312,9 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
       : locatorFailure(error) ? 'LOCATOR_FAILURE' : 'OTHER_FAILURE'
   }
   logs.discard()
-  return { result, failureStepIndex, failureReason: reason, failureContext, logEvidence: logs.evidence }
+  return { result, failureStepIndex, failureReason: reason, failureContext, logEvidence: logs.evidence,
+    completedStepCount, executionState: result === 'PASS' || stage === 'ASSERTION' ? 'COMPLETED'
+      : completedStepCount === 0 ? 'NOT_STARTED' : 'INTERRUPTED' }
 }
 
 /** Executes a stored mapping directly. The agent is called only if a failed locator needs a proposed heal. */
@@ -304,7 +326,7 @@ export async function executeAutomationAsset(binding: Binding, capture: CaptureR
   if (asset.assetType === 'API') throw new Error('该资产是接口映射，请使用接口执行工具')
   if (asset.status === 'ARCHIVED') throw new Error('自动化资产已舍弃，不能执行')
   if (asset.caseMissing) throw new Error('关联用例已不存在，不能执行；请舍弃旧资产并在现有用例上建立映射')
-  if (asset.status === 'BLOCKED') throw new Error('自动化资产已阻断，请先在 AITestWork Web 人工确认')
+  if (asset.status === 'BLOCKED') throw new Error('自动化资产已阻断，请先在 Work Web 人工确认')
   const versionNo = requestedVersion ?? asset.currentVersion
   if (asset.caseStale && versionNo === asset.currentVersion) {
     throw new Error('归属用例已有新版本，请项目管理者修订执行映射，不能直接复跑旧版本')
@@ -315,7 +337,7 @@ export async function executeAutomationAsset(binding: Binding, capture: CaptureR
     throw new Error('只有已验证映射允许日常直接复跑；首次验证或自愈候选须明确版本号')
   }
   if (requestedVersion === undefined && asset.reviewStatus !== 'APPROVED') {
-    throw new Error('当前执行映射尚未在 AITestWork Web 审核通过，不能日常复跑')
+    throw new Error('当前执行映射尚未在 Work Web 审核通过，不能日常复跑')
   }
   if (version.status === 'REJECTED' || (versionNo !== asset.currentVersion
     && (versionNo <= asset.currentVersion || version.status !== 'DRAFT'))) {

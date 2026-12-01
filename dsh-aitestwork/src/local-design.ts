@@ -23,11 +23,11 @@ export const localDesignRules = {
   mode: 'LOCAL_ONLY',
   stages: ['理解需求与澄清阻断问题', '生成测试点和覆盖计划', '按测试点设计独立用例', '逐条质检并保存本地草稿'],
   columns: ['用例名称', '所属模块', '标签', '前置条件', '备注', '步骤描述', '预期结果'],
-  sourcePolicy: '仅使用本次用户提供的需求、明确澄清及实际观察到的页面/API；没有 AITestWork 的 TOM、Wiki、正式用例和审核规则。未证实的界面词、状态与业务规则必须标成待确认。',
+  sourcePolicy: '仅使用本次用户提供的需求、明确澄清及实际观察到的页面/API；没有 Work 的 TOM、Wiki、正式用例和审核规则。未证实的界面词、状态与业务规则必须标成待确认。',
   independence: '每条用例都能单独执行；前置条件说明可独立准备的账号、数据与初始状态，或在本条步骤中完成准备。不能依赖上一条用例的结果。',
   steps: '从已确认入口按真实顺序写，每一步是一项可执行动作；预期结果使用同序号，写该步后可观察的页面、记录或外部结果。',
   coverage: '根据主流程、分支、等价类、边界、异常、状态、权限、并发和幂等设计必要场景；涉及表单时，依据需求和实际页面确认每个业务必填条件，设计其他输入有效而单项留空的独立校验场景，并核对错误提示和未生成成功记录。未确认的必填规则标待确认，未执行不得报告完整覆盖。一条完整流程可覆盖多个测试点，不能机械地每点一例。',
-  storage: '本地草稿与执行映射仅保存在本机 DSH 数据目录；不自动写入 AITestWork，也不代表通过 AITestWork 审核。',
+  storage: '本地草稿与执行映射仅保存在本机 DSH 数据目录；不自动写入 Work，也不代表通过 Work 审核。',
 }
 
 function requireText(value: unknown, label: string): string {
@@ -61,6 +61,24 @@ export function validateLocalMapping(mapping: Mapping): void {
   }
   if (mapping.schemaVersion === 2 && !['READ', 'CREATE', 'UPDATE', 'DELETE'].includes(mapping.intent || '')) {
     throw new Error('schemaVersion 2 映射必须声明 READ/CREATE/UPDATE/DELETE 意图')
+  }
+  if (mapping.runtimeData !== undefined) {
+    const entries = Object.entries(mapping.runtimeData)
+    if (!mapping.runtimeData || typeof mapping.runtimeData !== 'object' || Array.isArray(mapping.runtimeData)
+        || entries.length > 50) throw new Error('运行参数契约须为至多 50 项的对象')
+    for (const [name, rule] of entries) {
+      if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name) || !rule || typeof rule !== 'object'
+          || Object.keys(rule).some(key => !['required', 'minLength', 'maxLength', 'pattern', 'description'].includes(key))
+          || (rule.required !== undefined && typeof rule.required !== 'boolean')
+          || (rule.minLength !== undefined && (!Number.isInteger(rule.minLength) || rule.minLength < 0 || rule.minLength > 500))
+          || (rule.maxLength !== undefined && (!Number.isInteger(rule.maxLength) || rule.maxLength < 1 || rule.maxLength > 500))
+          || (rule.minLength !== undefined && rule.maxLength !== undefined && rule.minLength > rule.maxLength)
+          || (rule.description !== undefined && (typeof rule.description !== 'string' || rule.description.length > 200))
+          || (rule.pattern !== undefined && (typeof rule.pattern !== 'string' || !rule.pattern || rule.pattern.length > 128))) {
+        throw new Error(`运行参数 ${name} 的契约无效`)
+      }
+      if (rule.pattern) { try { new RegExp(rule.pattern) } catch { throw new Error(`运行参数 ${name} 的正则无效`) } }
+    }
   }
   if (mapping.preconditions !== undefined && (!Array.isArray(mapping.preconditions)
       || mapping.preconditions.length > 20)) throw new Error('前置数据契约须为 0–20 条断言')

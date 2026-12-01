@@ -333,6 +333,31 @@ class AutomationAssetServiceTest {
     }
 
     @Test
+    void runtimeDataAndOptionalLogEvidenceAreValidatedWithoutBlockingCasePass() throws Exception {
+        JsonNode mapping = mapper.readTree("""
+                {"caseNo":"TC-001","page":"/items","runtimeData":{
+                   "visitorCompany":{"required":true,"maxLength":20,"pattern":"^[^\\n]+$"}},
+                 "steps":[{"type":"click","locator":{"by":"text","value":"提交"},
+                   "waitForResponse":{"path":"/api/items","method":"POST"}}],
+                 "assertions":[{"by":"text","value":"完成"}],
+                 "logAssertions":[{"id":"audit","stepIndex":0,"purpose":"BUSINESS_EVENT",
+                   "expected":"created","required":false}]}
+                """);
+        assertDoesNotThrow(() -> service.canonical(mapping, "TC-001"));
+        JsonNode evidence = mapper.readTree("""
+                [{"ruleId":"audit","stepIndex":0,"purpose":"BUSINESS_EVENT","expected":"created",
+                  "result":"INCONCLUSIVE","reason":"LOG_CONNECTION_REQUIRED","instances":[]}]
+                """);
+        assertDoesNotThrow(() -> LogAssertionPolicy.evidence(mapper, mapping, "PASS", evidence));
+        JsonNode required = mapping.deepCopy();
+        ((ObjectNode) required.path("logAssertions").get(0)).put("required", true);
+        assertThrows(BusinessException.class, () -> LogAssertionPolicy.evidence(mapper, required, "PASS", evidence));
+        JsonNode invalid = mapping.deepCopy();
+        ((ObjectNode) invalid.path("runtimeData").path("visitorCompany")).put("maxLength", 0);
+        assertThrows(BusinessException.class, () -> service.canonical(invalid, "TC-001"));
+    }
+
+    @Test
     void logRuleChangesCannotMasqueradeAsLocatorSelfHealing() throws Exception {
         JsonNode original = mapping("旧入口", "${phone13}", "邀请成功");
         var rule = mapper.createObjectNode().put("id", "request").put("stepIndex", 0)

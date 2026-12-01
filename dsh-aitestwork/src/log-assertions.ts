@@ -3,7 +3,7 @@ import type { AdminLogRuntime } from './admin-logs.js'
 
 export type LogRule = { id: string; stepIndex: number; serviceName?: string;
   purpose: 'REQUEST_ASSOCIATION' | 'BUSINESS_EVENT'; expected: string; timeoutMs?: number;
-  correlation?: { target: 'JSON' | 'HEADER'; path: string } }
+  required?: boolean; correlation?: { target: 'JSON' | 'HEADER'; path: string } }
 export type LogMapping = { steps: { type?: string; path?: string; waitForResponse?: { path: string } }[]; logAssertions?: LogRule[] }
 export type Observation = { body?: unknown; headers: Record<string, string> }
 type Source = { instanceId: string; serviceName: string; status: string; logfileAvailable: boolean }
@@ -18,10 +18,11 @@ export function validateLogMapping(mapping: LogMapping) {
   if (!Array.isArray(rules) || rules.length > 10) throw new Error('INVALID_LOG_RULES')
   const ids = new Set<string>()
   for (const rule of rules) {
-    if (!rule || Object.keys(rule).some(key => !['id', 'stepIndex', 'serviceName', 'purpose', 'expected', 'timeoutMs', 'correlation'].includes(key))
+    if (!rule || Object.keys(rule).some(key => !['id', 'stepIndex', 'serviceName', 'purpose', 'expected', 'timeoutMs', 'required', 'correlation'].includes(key))
       || typeof rule.id !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(rule.id) || ids.has(rule.id)
       || !Number.isInteger(rule.stepIndex) || rule.stepIndex < 0 || rule.stepIndex >= mapping.steps.length
       || !['REQUEST_ASSOCIATION', 'BUSINESS_EVENT'].includes(rule.purpose)
+      || (rule.required !== undefined && typeof rule.required !== 'boolean')
       || typeof rule.expected !== 'string' || !rule.expected.trim() || rule.expected.length > 512 || /[\r\n]/.test(rule.expected)
       || (rule.serviceName !== undefined && (typeof rule.serviceName !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(rule.serviceName)))
       || (rule.timeoutMs !== undefined && (!Number.isInteger(rule.timeoutMs) || rule.timeoutMs < 0 || rule.timeoutMs > 60_000))) throw new Error('INVALID_LOG_RULE')
@@ -88,13 +89,18 @@ export class LogAssertionRun {
     } catch (error) {
       for (const rule of rules) this.record(rule, 'INCONCLUSIVE', error instanceof Error ? error.message : 'LOG_PRECHECK_FAILED')
       this.discard(stepIndex)
-      throw new Error('LOG_PRECHECK_FAILED: 测试动作尚未执行，请先连接日志平台或校准服务映射')
+      if (rules.some(rule => rule.required !== false)) {
+        throw new Error('LOG_PRECHECK_FAILED: 必需日志证据不可用，测试动作尚未执行；请连接日志平台、校准映射或将非必要规则标为 required=false')
+      }
     }
   }
   async afterStep(stepIndex: number, observation: Observation) {
     for (const rule of (this.mapping.logAssertions || []).filter(rule => rule.stepIndex === stepIndex)) {
       const prepared = this.prepared.get(rule.id)
-      if (!prepared || !this.runtime) throw new Error('LOG_CHECKPOINT_MISSING')
+      if (!prepared || !this.runtime) {
+        if (rule.required === false) continue
+        throw new Error('LOG_CHECKPOINT_MISSING')
+      }
       try {
         const current = selectLogSources(await this.runtime.instances(), '', prepared.serviceName)
         if (current.map(item => item.instanceId).sort().join(',') !== prepared.sources.map(item => item.instanceId).sort().join(',')) throw new Error('LOG_INSTANCE_SET_CHANGED')
@@ -113,7 +119,9 @@ export class LogAssertionRun {
         this.record(rule, 'INCONCLUSIVE', error instanceof Error && /^[A-Z0-9_]{1,100}$/.test(error.message) ? error.message : 'LOG_READ_FAILED')
       } finally { this.discardRule(rule.id) }
     }
-    const failed = this.evidence.filter(item => item.stepIndex === stepIndex).find(item => item.result !== 'PASS')
+    const required = new Set((this.mapping.logAssertions || []).filter(rule => rule.required !== false).map(rule => rule.id))
+    const failed = this.evidence.filter(item => item.stepIndex === stepIndex && required.has(item.ruleId))
+      .find(item => item.result !== 'PASS')
     if (failed) throw new Error(`LOG_${failed.result}: ${failed.reason}`)
   }
   private record(rule: LogRule, result: string, reason: string) {

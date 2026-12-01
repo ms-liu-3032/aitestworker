@@ -1,11 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { executeAutomationAsset } from '../dist/automation.js'
+import { checkUiRuntimeParams, executeAutomationAsset } from '../dist/automation.js'
 
 const binding = { serverUrl: 'https://hub.example', agentToken: 'agent', userToken: 'user', userId: 9, connectionId: 3 }
 const mapping = { caseNo: 'TC-001', page: '/visit/newInvitation', steps: [
   { type: 'click', locator: { by: 'text', value: '新增' } },
 ], assertions: [{ by: 'text', value: '邀请成功' }] }
+
+test('runtime data contract rejects aliases and overlong display data before browser execution', () => {
+  const contract = { ...mapping, runtimeData: { visitorCompany: { required: true, maxLength: 8 } },
+    steps: [{ type: 'fill', locator: { by: 'label', value: '单位' }, data: '${visitorCompany}' }] }
+  assert.throws(() => checkUiRuntimeParams(contract, { company: '测试单位' }), /缺少 visitorCompany.*未知 company.*可用参数 visitorCompany/)
+  assert.throws(() => checkUiRuntimeParams(contract, { visitorCompany: '超过八个字符的测试单位' }), /长度不能大于 8/)
+  assert.doesNotThrow(() => checkUiRuntimeParams(contract, { visitorCompany: '短名称' }))
+})
 
 function environment({ failClick = false, failUpload = false, reviewStatus = 'APPROVED',
   assetStatus = 'VERIFIED', currentVersion = 1, latestVersion = 1, versionStatus = 'VERIFIED', caseMissing = false } = {}) {

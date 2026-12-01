@@ -1339,7 +1339,7 @@ export function apply(ctx: Context) {
       requestKey: { type: 'string', required: true, description: '重试保持不变的幂等键' },
       changeReason: { type: 'string', required: true, description: '业务修订依据，至少 10 字' },
       edits: { type: 'array', required: true, items: { type: 'object', additionalProperties: true },
-        description: '1–20 项差异，每项 {operation:replace|insert|remove,section:page|schemaVersion|intent|preconditions|mutationProof|navigation|steps|assertions|logAssertions,index?:从0开始,value?:完整值}；未列出的旧步骤和断言自动保留。业务修订须补齐 schemaVersion 2 的意图、前置数据契约与变更证明，并重新验证审核' },
+        description: '1–20 项差异，每项 {operation:replace|insert|remove,section:page|schemaVersion|intent|runtimeData|preconditions|mutationProof|navigation|steps|assertions|logAssertions,index?:从0开始,value?:完整值}；未列出的旧步骤和断言自动保留。业务修订须补齐 schemaVersion 2 的意图、运行参数契约、前置数据契约与变更证明，并重新验证审核' },
       expectedVersion: { type: 'number', description: 'REVISE 必填：来源资产 currentVersion' },
       targetCaseKind: { type: 'string', description: 'NEW_CASE 必填：DRAFT 或 FORMAL' },
       targetCaseId: { type: 'number', description: 'NEW_CASE 必填：新用例 ID' },
