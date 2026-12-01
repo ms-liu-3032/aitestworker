@@ -92,9 +92,11 @@ test('local Playwright run produces screenshot report and trace without Hub', { 
   try {
     const runtime = new OfflineAutomation(root)
     const run = await runtime.run({ caseNo: 'LOCAL-DEMO', page: '/',
+      runtimeData: { visitorCompany: { required: true } },
       steps: [{ type: 'click', locator: { by: 'css', value: '#add' } }],
       assertions: [{ by: 'css', value: '#form', expected: '新增记录' }],
-    }, `http://127.0.0.1:${server.address().port}`, {}, true, '新增记录可填写')
+    }, `http://127.0.0.1:${server.address().port}`,
+    { visitorCompany: '测试单位', sharedAccount: 'user1' }, true, '新增记录可填写', undefined, true)
     assert.equal(run.status, 'LOCAL_ONLY')
     assert.equal(run.result, 'PASS', run.failureReason)
     const pdf = await readFile(run.reportPath)
