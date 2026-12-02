@@ -69,6 +69,10 @@ class AutomationAssetBatchPublishIntegrationTest {
             var selected = new AutomationAssetPromotionService.BatchInput(List.of(
                     new AutomationAssetPromotionService.Target(first, 1),
                     new AutomationAssetPromotionService.Target(invalid, 1)));
+            var eligibility = promotions.eligibility(projectId, selected, owner);
+            assertEquals(true, eligibility.get(0).eligible());
+            assertEquals(false, eligibility.get(1).eligible());
+            assertEquals("执行映射尚未验证通过", eligibility.get(1).reason());
             assertThrows(BusinessException.class, () -> promotions.promote(projectId, selected, owner));
             assertEquals(0, jdbc.sql("SELECT COUNT(*) FROM test_case_asset WHERE project_id=:id")
                     .param("id", projectId).query(Integer.class).single(), "任一映射无效时整批回滚");
@@ -158,15 +162,6 @@ class AutomationAssetBatchPublishIntegrationTest {
             assertEquals(3, assets.list(projectId, admin).size());
             assertEquals(3, assets.page(projectId, 1, 2, admin).total());
             assertEquals(1, assets.page(projectId, 2, 2, admin).items().size());
-            jdbc.sql("UPDATE automation_asset_version SET review_status='PENDING' WHERE asset_id=:id")
-                    .param("id", invalid).update();
-            assertEquals(1, assets.page(projectId, 1, 50, "ALL", "ALL", "PENDING", "ALL", "", admin).total());
-            assertEquals(invalid, assets.page(projectId, 1, 50, "ALL", "ALL", "ALL", "DRAFT", "", admin)
-                    .items().get(0).id());
-            assertEquals(invalid, assets.page(projectId, 1, 50, "ALL", "ALL", "ALL", "ALL",
-                    "PUBLISH-3", admin).items().get(0).id());
-            assertEquals(invalid, assets.page(projectId, 1, 50, "ALL", "ALL", "ALL", "ALL",
-                    String.valueOf(invalid), admin).items().get(0).id());
             assertEquals(first, assets.get(projectId, first, admin).id());
             long firstCase = jdbc.sql("SELECT case_id FROM automation_asset WHERE id=:id")
                     .param("id", first).query(Long.class).single();

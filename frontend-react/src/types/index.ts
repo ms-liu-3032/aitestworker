@@ -50,7 +50,6 @@ export const PROJECT_NAV_ITEMS: ProjectNavItem[] = [
   { key: 'local-cases', label: '本地用例库', icon: 'cases' },
   { key: 'formal-cases', label: '正式用例库', icon: 'check' },
   { key: 'automation-assets', label: '自动化资产', icon: 'route' },
-  { key: 'ui-coverage', label: 'UI 规则任务', icon: 'shield' },
   { key: 'tools', label: '测试小工具', icon: 'terminal' },
   { key: 'settings', label: '项目设置', icon: 'settings' },
 ];

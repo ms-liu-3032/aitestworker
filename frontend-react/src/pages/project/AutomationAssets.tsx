@@ -4,7 +4,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import {
   approveAutomationVersion, batchApproveAutomationVersions, batchApproveSystemAutomation,
-  batchPromoteAutomationDrafts, batchPublishAutomationAssets,
+  batchPromoteAutomationDrafts, batchPublishAutomationAssets, preflightPromoteAutomationDrafts,
   batchRequestSystemAutomation, archiveAutomationAsset, discardAutomationCandidate,
   getAutomationApiEvidence, getAutomationVersion, getAutomationAsset, getAutomationPermissions, listAutomationAssetsPage,
   listAutomationPublications, listAutomationAdoptions, requestSystemAutomationPublication, reviewSystemAutomationPublication,
@@ -357,14 +357,29 @@ export default function AutomationAssets() {
   };
   const batchPromote = async () => {
     const targets = selectedTargets();
-    if (!targets.length || !window.confirm(`将 ${targets.length} 条个人草稿用例及其已验证映射提交为项目正式资产？提交后项目成员可见。`)) return;
+    if (!targets.length) return;
     setBusy(true);
     try {
-      await batchPromoteAutomationDrafts(project, targets);
+      const checks = await preflightPromoteAutomationDrafts(project, targets);
+      const allowedIds = new Set(checks.filter(item => item.eligible).map(item => item.assetId));
+      const allowed = targets.filter(item => allowedIds.has(item.assetId));
+      const blocked = checks.filter(item => !item.eligible);
+      if (blocked.length) {
+        setBatchSelection(previous => Object.fromEntries(Object.entries(previous)
+          .filter(([assetId]) => allowedIds.has(Number(assetId)))));
+        const details = blocked.slice(0, 3).map(item => `${item.caseNo || `资产 #${item.assetId}`}：${item.reason || '不符合提交条件'}`).join('；');
+        showToast(`已排除 ${blocked.length} 项不可提交资产。${details}${blocked.length > 3 ? '；请刷新后查看其余原因' : ''}`, 'error');
+      }
+      if (!allowed.length) return;
+      const prompt = blocked.length
+        ? `已选 ${targets.length} 项中 ${allowed.length} 项通过提交前检查，${blocked.length} 项已排除。继续将可提交项升级为项目正式资产？`
+        : `将 ${allowed.length} 条个人草稿用例及其已验证映射提交为项目正式资产？提交后项目成员可见。`;
+      if (!window.confirm(prompt)) return;
+      await batchPromoteAutomationDrafts(project, allowed);
       clearBatchSelection();
       setSelectionMode('PUBLISH');
-      showToast(`已提交 ${targets.length} 项到项目正式资产；现在可批量发布复用版`);
-      if (selected && targets.some(target => target.assetId === selected.id)) setSelected(await getAutomationAsset(project, selected.id));
+      showToast(`已提交 ${allowed.length} 项到项目正式资产；现在可批量发布复用版`);
+      if (selected && allowed.some(target => target.assetId === selected.id)) setSelected(await getAutomationAsset(project, selected.id));
       await refresh();
     } catch (error: any) { showToast(error.message || '批量提交失败；未升级任何资产', 'error'); }
     finally { setBusy(false); }

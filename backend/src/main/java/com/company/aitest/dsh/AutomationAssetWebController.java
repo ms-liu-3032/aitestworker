@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Existing AITestWork Web users review blocked assets and publish a frozen verified version. */
+/** Existing Hub Web users review blocked assets and publish a frozen verified version. */
 @RestController
 @RequestMapping("/api/projects/{projectId}/automation-assets")
 public class AutomationAssetWebController {
@@ -177,6 +177,13 @@ public class AutomationAssetWebController {
     public ApiResponse<List<AutomationAssetPromotionService.Result>> batchPromoteDrafts(@PathVariable Long projectId,
             @RequestBody AutomationAssetPromotionService.BatchInput input, Authentication auth) {
         return ApiResponse.ok(promotions.promote(projectId, input, (CurrentUser) auth.getPrincipal()));
+    }
+
+    @PostMapping("/batch-promote-drafts/preflight")
+    public ApiResponse<List<AutomationAssetPromotionService.Eligibility>> preflightPromoteDrafts(
+            @PathVariable Long projectId, @RequestBody AutomationAssetPromotionService.BatchInput input,
+            Authentication auth) {
+        return ApiResponse.ok(promotions.eligibility(projectId, input, (CurrentUser) auth.getPrincipal()));
     }
 
     @PostMapping("/batch-request-system")

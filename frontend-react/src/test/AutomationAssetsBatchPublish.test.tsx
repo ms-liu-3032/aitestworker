@@ -6,7 +6,7 @@ const apiMocks = vi.hoisted(() => ({
   listAutomationPublications: vi.fn(), listAutomationAdoptions: vi.fn(),
   requestSystemAutomationPublication: vi.fn(), reviewSystemAutomationPublication: vi.fn(),
   withdrawAutomationPublication: vi.fn(),
-  batchPromoteAutomationDrafts: vi.fn(), batchPublishAutomationAssets: vi.fn(),
+  batchPromoteAutomationDrafts: vi.fn(), preflightPromoteAutomationDrafts: vi.fn(), batchPublishAutomationAssets: vi.fn(),
   batchRequestSystemAutomation: vi.fn(), batchApproveSystemAutomation: vi.fn(), batchApproveAutomationVersions: vi.fn(),
   getAutomationVersion: vi.fn(), listAutomationRuns: vi.fn(), getAutomationApiEvidence: vi.fn(),
   proposeAutomationVersion: vi.fn(), publishAutomationAsset: vi.fn(), unblockAutomationAsset: vi.fn(),
@@ -18,6 +18,7 @@ const location = vi.hoisted(() => ({ search: '' }));
 vi.mock('../context/AppContext', () => ({ useApp: () => ({ showToast }) }));
 vi.mock('react-router-dom', () => ({
   useParams: () => ({ projectId: '1' }), useSearchParams: () => [new URLSearchParams(location.search)],
+  Link: ({ children, to, ...props }: any) => <a href={to} {...props}>{children}</a>,
 }));
 vi.mock('../services/api', () => apiMocks);
 
@@ -47,6 +48,8 @@ beforeEach(() => {
     { assetId: 2, versionNo: 2, publicationId: 12 },
   ]);
   apiMocks.batchPromoteAutomationDrafts.mockResolvedValue([{ assetId: 3, formalCaseId: 103, versionNo: 2 }]);
+  apiMocks.preflightPromoteAutomationDrafts.mockImplementation((_project: number, targets: { assetId: number }[]) =>
+    Promise.resolve(targets.map(target => ({ assetId: target.assetId, caseNo: `CASE-${target.assetId}`, eligible: true }))));
   apiMocks.batchRequestSystemAutomation.mockResolvedValue([{ id: 77 }]);
   apiMocks.batchApproveSystemAutomation.mockResolvedValue([{ id: 77, status: 'ACTIVE' }]);
   vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -115,6 +118,25 @@ describe('AutomationAssets bulk reusable publication', () => {
       { assetId: 1, versionNo: 2 }, { assetId: 2, versionNo: 2 },
     ]));
     expect(showToast).toHaveBeenCalledWith('已提交 2 项冻结复用版');
+  });
+
+  it('preflights a mixed selection and submits only eligible draft mappings', async () => {
+    apiMocks.listAutomationAssetsPage.mockResolvedValue({
+      items: [asset(31, { caseKind: 'DRAFT' }), asset(32, { caseKind: 'DRAFT' })],
+      total: 2, page: 1, pageSize: 50,
+    });
+    apiMocks.preflightPromoteAutomationDrafts.mockResolvedValue([
+      { assetId: 31, caseNo: 'CASE-31', eligible: true },
+      { assetId: 32, caseNo: 'CASE-32', eligible: false, reason: '正式用例已有同类型自动化映射' },
+    ]);
+    render(<AutomationAssets />);
+    await screen.findByText('CASE-31');
+    fireEvent.click(screen.getByLabelText('选择本页全部可提交草稿资产'));
+    fireEvent.click(screen.getByRole('button', { name: '批量提交项目正式资产（2）' }));
+    await waitFor(() => expect(apiMocks.batchPromoteAutomationDrafts).toHaveBeenCalledWith(1, [
+      { assetId: 31, versionNo: 2 },
+    ]));
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining('已排除 1 项'), 'error');
   });
 
   it('submits reusable mappings for system review in one batch', async () => {

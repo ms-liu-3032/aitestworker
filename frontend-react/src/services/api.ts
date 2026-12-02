@@ -898,44 +898,6 @@ export type AutomationVersion = {
   reviewStatus: string; reviewedBy?: number | null; reviewReason?: string | null;
 }
 
-export type UiCoverageVerdict = {
-  taskId: number; taskKey: string; targetOrigin: string; inventoryStatus: string;
-  result: string; requiredCount: number; coveredCount: number;
-  rules: { ruleCode: string; ruleVersion: number; checkKind: string;
-    applicability: string; reason?: string | null; status: string }[];
-  obligations: { id: number; fieldKey: string; pagePath: string; fieldLabel: string;
-    ruleCode: string; sourceBasis: string; applicability: string; positiveRunId?: number | null;
-    negativeRunId?: number | null; status: string }[];
-}
-
-export type UiExecutionRule = { id: number; projectId: number; ruleCode: string;
-  versionNo: number; title: string; checkKind: string; status: string };
-
-export function listPendingUiExecutionRules(projectId: number, page = 1, size = 5) {
-  const params = new URLSearchParams({ page: String(page), size: String(size) })
-  return api<PageResult<UiExecutionRule>>(`/api/projects/${projectId}/ui-coverage/rules/pending?${params}`)
-}
-export function approveUiExecutionRule(projectId: number, ruleId: number) {
-  return api<UiExecutionRule>(`/api/projects/${projectId}/ui-coverage/rules/${ruleId}/approve`, { method: 'POST' })
-}
-
-export function listUiCoverageTasks(projectId: number, page = 1, size = 5) {
-  const params = new URLSearchParams({ page: String(page), size: String(size) })
-  return api<PageResult<UiCoverageVerdict>>(`/api/projects/${projectId}/ui-coverage?${params}`)
-}
-export function getUiCoverageTask(projectId: number, taskId: number) {
-  return api<UiCoverageVerdict>(`/api/projects/${projectId}/ui-coverage/${taskId}`)
-}
-export function decideUiCoverageTaskRule(projectId: number, taskId: number, ruleCode: string,
-  applicability: 'APPLICABLE' | 'NOT_APPLICABLE', reason: string) {
-  return api<UiCoverageVerdict>(`/api/projects/${projectId}/ui-coverage/${taskId}/rules/${encodeURIComponent(ruleCode)}`, {
-    method: 'POST', body: JSON.stringify({ applicability, reason }),
-  })
-}
-export function confirmUiCoverageTask(projectId: number, taskId: number) {
-  return api<UiCoverageVerdict>(`/api/projects/${projectId}/ui-coverage/${taskId}/confirm`, { method: 'POST' })
-}
-
 export function listAutomationAssets(projectId: number) {
   return api<AutomationAsset[]>(`/api/projects/${projectId}/automation-assets`)
 }
@@ -1009,6 +971,16 @@ export function batchPublishAutomationAssets(projectId: number, targets: { asset
 export function batchPromoteAutomationDrafts(projectId: number, targets: { assetId: number; versionNo: number }[]) {
   return api<{ assetId: number; formalCaseId: number; versionNo: number }[]>(
     `/api/projects/${projectId}/automation-assets/batch-promote-drafts`, {
+      method: 'POST', body: JSON.stringify({ targets }),
+    })
+}
+export type AutomationPromotionEligibility = {
+  assetId: number; caseNo?: string | null; eligible: boolean; reason?: string | null;
+}
+export function preflightPromoteAutomationDrafts(projectId: number,
+  targets: { assetId: number; versionNo: number }[]) {
+  return api<AutomationPromotionEligibility[]>(
+    `/api/projects/${projectId}/automation-assets/batch-promote-drafts/preflight`, {
       method: 'POST', body: JSON.stringify({ targets }),
     })
 }
