@@ -2,6 +2,7 @@
 export const EXECUTION_TOOLS = new Set([
   'aitestwork_capture_start', 'aitestwork_run_auto_asset', 'aitestwork_run_api_asset', 'aitestwork_run_local_ui',
   'aitestwork_run_project_automation', 'aitestwork_resume_project_automation',
+  'aitestwork_heal_and_verify_auto_asset',
 ])
 
 export const SCOPE_TTL_MS = 8 * 60 * 60_000

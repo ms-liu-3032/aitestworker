@@ -11,6 +11,8 @@ export const TOOL_BOUNDARIES: Record<string, ToolBoundary> = {
   aitestwork_run_auto_asset: 'HOST_APPROVAL',
   aitestwork_run_project_automation: 'HOST_APPROVAL',
   aitestwork_resume_project_automation: 'HOST_APPROVAL',
+  aitestwork_heal_and_verify_auto_asset: 'HOST_APPROVAL',
+  aitestwork_resolve_suite_action: 'HOST_APPROVAL',
   aitestwork_run_local_ui: 'HOST_APPROVAL',
   // RUNNER_EVIDENCE
   aitestwork_attach_ui_rule_runs: 'RUNNER_EVIDENCE',
@@ -59,6 +61,7 @@ export const TOOL_BOUNDARIES: Record<string, ToolBoundary> = {
   aitestwork_local_log_resolve: 'LOCAL_STORE',
   aitestwork_local_save_design: 'LOCAL_STORE',
   aitestwork_local_set_mapping: 'LOCAL_STORE',
+  aitestwork_record_suite_actions: 'LOCAL_STORE',
   // READ_ONLY
   aitestwork_find_auto_asset_candidates: 'READ_ONLY',
   aitestwork_find_navigation_anchors: 'READ_ONLY',
@@ -69,6 +72,7 @@ export const TOOL_BOUNDARIES: Record<string, ToolBoundary> = {
   aitestwork_finalize_automation_workflow: 'RUNNER_EVIDENCE',
   aitestwork_finalize_automation_suite: 'RUNNER_EVIDENCE',
   aitestwork_get_automation_suite: 'READ_ONLY',
+  aitestwork_list_suite_actions: 'READ_ONLY',
   aitestwork_get_auto_asset_version: 'READ_ONLY',
   aitestwork_get_auto_runs: 'READ_ONLY',
   aitestwork_get_capture_evidence: 'READ_ONLY',

@@ -32,7 +32,9 @@ type BrowserPage = ReturnType<CaptureRuntime['pageForAutomation']>
 type BrowserLocator = ReturnType<BrowserPage['locator']>
 
 export type UiMappingResult = { result: string; logEvidence?: LogEvidence[]; failureStepIndex?: number; failureReason?: string;
-  failureContext?: { url: string; body: string }; executionState?: 'NOT_STARTED' | 'INTERRUPTED' | 'COMPLETED';
+  failureContext?: { url: string; body: string; locatorHints?: { tag: string; role?: string; text?: string;
+    placeholder?: string; ariaLabel?: string; testId?: string }[] };
+  executionState?: 'NOT_STARTED' | 'INTERRUPTED' | 'COMPLETED';
   completedStepCount?: number }
 
 export function resolveTargetPage(targetUrl: string, pagePath: string): URL {
@@ -123,6 +125,27 @@ function locatorFailure(error: unknown): boolean {
     .test(error instanceof Error ? error.message : String(error))
 }
 
+async function visibleLocatorHints(page: BrowserPage) {
+  try {
+    return await page.locator('button,input,select,textarea,[role],[data-testid],[aria-label]').evaluateAll(nodes =>
+      nodes.filter(node => {
+        const rect = (node as HTMLElement).getBoundingClientRect()
+        const style = getComputedStyle(node as Element)
+        return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none'
+      }).slice(0, 30).map(node => {
+        const element = node as HTMLElement
+        const input = node as HTMLInputElement
+        return {
+          tag: element.tagName.toLowerCase(), role: element.getAttribute('role') || undefined,
+          text: (element.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 100) || undefined,
+          placeholder: input.placeholder?.slice(0, 100) || undefined,
+          ariaLabel: element.getAttribute('aria-label')?.slice(0, 100) || undefined,
+          testId: element.getAttribute('data-testid')?.slice(0, 100) || undefined,
+        }
+      }))
+  } catch { return [] }
+}
+
 async function performStep(page: BrowserPage, target: BrowserLocator, step: Step, data?: string, observe = false): Promise<Observation | undefined> {
   const action = async () => {
     switch (step.type) {
@@ -203,7 +226,7 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
   let result = 'PASS'
   let failureStepIndex: number | undefined
   let reason: string | undefined
-  let failureContext: { url: string; body: string } | undefined
+  let failureContext: UiMappingResult['failureContext']
   let stage: 'NAVIGATION' | 'PRECONDITION' | 'STEP' | 'ASSERTION' = 'NAVIGATION'
   let fixedWaitTotalMs = 0
   let completedStepCount = 0
@@ -306,7 +329,8 @@ export async function runUiMapping(page: BrowserPage, mapping: Mapping, pageUrl:
     reason = failureReason(error)
     try {
       failureContext = { url: page.url(), body: await page.locator('body').innerText()
-        .then(text => text.slice(0, 3000)).catch(() => '') }
+        .then(text => text.slice(0, 3000)).catch(() => ''),
+        locatorHints: locatorFailure(error) ? await visibleLocatorHints(page) : undefined }
     } catch { /* The local trace and report still proceed after a closed page. */ }
     result = /^LOG_(?:INCONCLUSIVE|PRECHECK_FAILED)/.test(reason) ? 'ENVIRONMENT_FAILURE'
       : /^LOG_FAIL/.test(reason) ? 'ASSERTION_FAILURE'

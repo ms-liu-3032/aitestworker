@@ -117,15 +117,57 @@ test('suite reports missing fixed asset IDs and finishes when all local results 
       { assetId: 8, kind: 'API', scenario: '查询访客', targetUrl: 'https://api.example/' },
       { assetId: 9, kind: 'API', scenario: '新增访客', targetUrl: 'https://api.example/' },
     ])
+    assert.equal(suite.executionPlan.mode, 'DIRECT')
+    assert.deepEqual(suite.executionPlan.groups[0].assetIds, [8, 9])
+    assert.equal(suite.executionPlan.groups[0].maxConcurrency, 4)
     const first = await workflows.get(suite.items[0].workflowId, suite.principal)
     await workflows.execute(first, async () => execution(paths), binding)
     const partial = await suites.finalize(suite.id, binding)
     assert.equal(partial.result, 'INCOMPLETE')
     assert.deepEqual(partial.missingAssetIds, [9])
+    assert.equal(partial.reportPath, undefined)
+    assert.match(partial.reportError, /尚未全部执行/)
     const second = await workflows.get(suite.items[1].workflowId, suite.principal)
     await workflows.execute(second, async () => execution(paths), binding)
     const complete = await suites.finalize(suite.id, binding)
     assert.equal(complete.result, 'PASS')
     assert.deepEqual(complete.missingAssetIds, [])
+    assert.equal(complete.closeoutStatus, 'COMPLETE')
+    assert.equal(complete.reportCreated, true)
+    const repeated = await suites.finalize(suite.id, binding)
+    assert.equal(repeated.reportPath, complete.reportPath)
+    assert.equal(repeated.reportCreated, false)
+  } finally { globalThis.fetch = prior; await rm(root, { recursive: true, force: true }) }
+})
+
+test('suite closeout persists paged actions and requires evidence or human confirmation', async () => {
+  const prior = globalThis.fetch
+  const root = await mkdtemp(join(tmpdir(), 'aitest-flow-'))
+  try {
+    stub([])
+    const workflows = new AutomationWorkflowStore(root)
+    const suites = new AutomationSuiteStore(workflows, root)
+    const suite = await suites.start(binding, 2, [{ assetId: 18, kind: 'UI', scenario: '待审核映射',
+      targetUrl: 'https://ui.example/', preflightError: '资产尚未完成验证和审核，不能日常复跑' }])
+    const final = await suites.finalize(suite.id, binding)
+    assert.equal(final.result, 'INCOMPLETE')
+    assert.equal(final.closeoutStatus, 'WAITING_HUMAN')
+    assert.equal(final.waitingHumanCount, 1)
+    const first = await suites.listActions(suite.id, suite.principal, { page: 1, size: 1 })
+    assert.equal(first.total, 1)
+    assert.equal(first.items[0].category, 'HUMAN_REVIEW')
+    assert.equal(first.items[0].authority, 'HUMAN')
+    await suites.resolveAction(suite.id, first.items[0].id, suite.principal, 'RESOLVED', '管理员已审核 v2')
+    assert.equal((await suites.listActions(suite.id, suite.principal)).closeoutStatus, 'COMPLETE')
+    const actions = await suites.addActions(suite.id, suite.principal, [{ assetId: 18,
+      category: 'SOURCE_GOVERNANCE', title: '修复错误复用源', detail: '发布语义与归属用例不一致',
+      nextAction: '撤回错误发布并重新验证' }])
+    assert.equal(actions.closeoutStatus, 'ACTION_REQUIRED')
+    const pluginAction = actions.items.find(item => item.category === 'SOURCE_GOVERNANCE')
+    await assert.rejects(suites.resolveAction(suite.id, pluginAction.id, suite.principal,
+      'RESOLVED', '已修复'), /必须提供/)
+    const resolved = await suites.resolveAction(suite.id, pluginAction.id, suite.principal,
+      'RESOLVED', '已撤回错误发布并创建正确版本', 'publication:88')
+    assert.equal(resolved.closeoutStatus, 'COMPLETE')
   } finally { globalThis.fetch = prior; await rm(root, { recursive: true, force: true }) }
 })

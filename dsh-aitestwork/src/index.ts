@@ -82,7 +82,7 @@ export function apply(ctx: Context) {
   ctx.systemPrompt.section({
     name: 'aitestwork:complete-batch-automation',
     order: 91,
-    text: '全量自动化优先用 aitestwork_run_project_automation 自动锁定项目目标；手工指定范围时用 aitestwork_begin_automation_suite 固定目标 ID，再按隔离条件拆分，必要时用 DSH workflow。末尾复核套件，遗漏续做。',
+    text: '全量优先用 aitestwork_run_project_automation 跑完；指定范围用 aitestwork_begin_automation_suite 锁定 ID 并按 executionPlan 执行（API 可用 DSH workflow 并发，UI 串行）。不得一组即停；finalize 后续做 missingAssetIds，分页收口至 COMPLETE。',
   })
   ctx.systemPrompt.section({
     name: 'aitestwork:reuse-before-ui-automation',
@@ -193,7 +193,7 @@ export function apply(ctx: Context) {
   }))
   ctx.tools.register(defineTool({
     name: 'aitestwork_begin_automation_suite',
-    description: '锁定一批自动化资产 ID 并逐个建立召回/规则任务。返回每条 workflowId；可按隔离条件分派子 Agent，最后必须调用套件复核，缺项不算完成。',
+    description: '锁定一批自动化资产 ID 并逐个建立召回/规则任务，同时返回确定性 executionPlan。DIRECT 直接完成；SERIAL_UI 串行；PARALLEL_API 可按组有界并发；HYBRID 分 UI/API 处理。子 Agent 只执行分配 ID，最后必须套件复核。',
     parameters: { projectId: { type: 'number', required: true },
       items: { type: 'array', required: true, items: { type: 'object', additionalProperties: true },
         description: '1–100 个 {assetId,assetType:UI|API,targetUrl}，ID 不重复' } },
@@ -218,12 +218,50 @@ export function apply(ctx: Context) {
   }))
   ctx.tools.register(defineTool({
     name: 'aitestwork_get_automation_suite',
-    description: '查看固定资产清单及每项流程 ID 和执行状态，用于中断后只续做缺失资产。',
+    description: '查看固定资产清单、每项流程和收口状态，用于中断后只续做缺失资产；closeoutStatus 不是 COMPLETE 时不能宣称全量完成。',
     parameters: { suiteId: { type: 'string', required: true } },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     async execute({ suiteId }) {
       const binding = await currentBinding(ctx)
       return asText(await automationSuites.get(suiteId, bindingPrincipal(binding)))
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'aitestwork_list_suite_actions',
+    description: '分页读取整轮测试后的结构化待办及自然语言下一步。先处理 PLUGIN/OPEN 项；HUMAN/WAITING_HUMAN 项须明确交给用户，不得伪称已完成。',
+    parameters: { suiteId: { type: 'string', required: true }, page: { type: 'number' }, size: { type: 'number' },
+      status: { type: 'string' }, category: { type: 'string' } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute({ suiteId, page, size, status, category }) {
+      const binding = await currentBinding(ctx)
+      return asText(await automationSuites.listActions(suiteId, bindingPrincipal(binding), {
+        page, size, status, category,
+      } as Parameters<typeof automationSuites.listActions>[2]))
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'aitestwork_record_suite_actions',
+    description: '把执行后发现的交互待确认、产品缺陷、源资产污染、用例处置等事项登记到当前套件。只登记可验证事实和下一步，不把业务细节写进 Skill。',
+    parameters: { suiteId: { type: 'string', required: true }, actions: { type: 'array', required: true,
+      items: { type: 'object', additionalProperties: true } } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute({ suiteId, actions }) {
+      const binding = await currentBinding(ctx)
+      return asText(await automationSuites.addActions(suiteId, bindingPrincipal(binding), actions as never))
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'aitestwork_resolve_suite_action',
+    description: '用实际处理结果收口一条测试后待办。插件可处理项必须附结果/资产/报告引用；人工项调用时由 DSH 弹出自然语言确认，不能由模型自行批准。',
+    parameters: { suiteId: { type: 'string', required: true }, actionId: { type: 'string', required: true },
+      outcome: { type: 'string', required: true, description: 'RESOLVED 或 NOT_APPLICABLE' },
+      resolution: { type: 'string', required: true }, evidenceRef: { type: 'string' } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute({ suiteId, actionId, outcome, resolution, evidenceRef }) {
+      if (outcome !== 'RESOLVED' && outcome !== 'NOT_APPLICABLE') throw new Error('待办结论无效')
+      const binding = await currentBinding(ctx)
+      return asText(await automationSuites.resolveAction(suiteId, actionId, bindingPrincipal(binding),
+        outcome, resolution, evidenceRef))
     },
   }))
   async function executeFixedSuite(suiteId: string, targetUrl: string, commonParams: Record<string, string>,
@@ -246,12 +284,14 @@ export function apply(ctx: Context) {
       } catch { /* The flow ledger retains the failed node; continue the fixed inventory. */ }
     }
     const result = await automationSuites.finalize(suiteId, binding)
-    return { suiteId: result.id, result: result.result, expected: result.expected,
+    return { suiteId: result.id, result: result.result, closeoutStatus: result.closeoutStatus,
+      openActionCount: result.openActionCount, waitingHumanCount: result.waitingHumanCount,
+      expected: result.expected,
       completed: result.completed, missingAssetIds: result.missingAssetIds,
       failedAssetIds: result.items.filter(item => item.status === 'FAIL').map(item => item.assetId),
       blockedAssetIds: result.items.filter(item => item.status === 'BLOCKED').map(item => item.assetId),
       reportPath: result.reportPath, reportError: result.reportError,
-      ...displayReport({ reportPath: result.reportPath, result: result.result }, '整轮自动化') }
+      ...(result.reportCreated ? displayReport({ reportPath: result.reportPath, result: result.result }, '整轮自动化') : {}) }
   }
   ctx.tools.register(defineTool({
     name: 'aitestwork_run_project_automation',
@@ -455,6 +495,20 @@ export function apply(ctx: Context) {
         return { kind: 'ask' as const, reason: `请确认项目 #${projectId} 的 UI 任务 ${task.taskKey} 对 ${task.targetOrigin} 的全部规则与场景清单。规则：${rules}。场景：${items}。确认后才能判定整轮覆盖。` }
       } catch (error) {
         return { kind: 'deny' as const, reason: error instanceof Error ? error.message : '规则清单读取失败' }
+      }
+    }
+    if (exec.name === 'aitestwork_resolve_suite_action') {
+      try {
+        const values = exec.arguments as Record<string, unknown> | undefined
+        if (!values || typeof values.suiteId !== 'string' || typeof values.actionId !== 'string')
+          throw new Error('套件或待办 ID 无效')
+        const binding = await currentBinding(ctx)
+        const action = await automationSuites.getAction(values.suiteId, values.actionId, bindingPrincipal(binding))
+        if (action.authority === 'HUMAN') return { kind: 'ask' as const,
+          reason: `请确认测试待办“${action.title}”已按以下结论处理：${String(values.resolution || '')}。该事项要求人工确认，确认后才会标记为 ${String(values.outcome || '')}。` }
+        return next()
+      } catch (error) {
+        return { kind: 'deny' as const, reason: error instanceof Error ? error.message : '待办读取失败' }
       }
     }
     if (exec.name === 'aitestwork_prepare_case_design') {
@@ -1654,7 +1708,7 @@ export function apply(ctx: Context) {
 
   ctx.tools.register(defineTool({
     name: 'aitestwork_propose_auto_heal',
-    description: '仅针对 UI 浏览器映射当前版本的定位失效提出修订；接口映射不使用定位器自愈。新映射只能改 locator，步骤动作、数据和断言预期必须不变。AITestWork 会保留最多 4 个去重的旧定位备用分支，候选版须有原始证据且跑通后才生效。',
+    description: '仅创建定位自愈候选，不执行验证。常规场景优先使用 aitestwork_heal_and_verify_auto_asset 完成闭环；只有需要分开诊断时才调用本工具。',
     parameters: {
       projectId: { type: 'number', required: true },
       assetId: { type: 'number', required: true },
@@ -1667,6 +1721,31 @@ export function apply(ctx: Context) {
     async execute({ projectId, assetId, requestKey, failedRunId, diagnosis, mapping }) {
       return asText(await callApi(await currentBinding(ctx), `${projectPath(projectId)}/automation-assets/${assetId}/heals`,
         'POST', { requestKey, failedRunId, diagnosis, mapping }))
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'aitestwork_heal_and_verify_auto_asset',
+    description: '定位失败后的闭环工具：只允许 locator 变化，创建自愈候选后立即用同一目标和本轮注入数据真实执行候选版本。PASS 时由后端晋升并保留最多 4 个备用定位；失败保留旧当前版并返回现场报告。',
+    parameters: { projectId: { type: 'number', required: true }, assetId: { type: 'number', required: true },
+      targetUrl: { type: 'string', required: true }, requestKey: { type: 'string', required: true },
+      failedRunId: { type: 'number', required: true }, diagnosis: { type: 'string', required: true },
+      mapping: { type: 'object', required: true, additionalProperties: true },
+      params: { type: 'object', additionalProperties: true }, headless: { type: 'boolean' } },
+    output: { schema: { type: 'string' }, render: (_args, value) => renderAutomationResult(value) },
+    async execute({ projectId, assetId, targetUrl, requestKey, failedRunId, diagnosis, mapping, params, headless }) {
+      const binding = await currentBinding(ctx)
+      const flow = await startAutomationFlow(projectId, assetId, targetUrl, 'UI')
+      if (flow.result === 'BLOCKED') throw new Error(flow.nodes.find(node => node.status === 'FAILED')?.error
+        || '自愈前的资产召回或规则快照失败，未创建候选版本')
+      const candidate = await callApi<{ versionNo: number }>(binding,
+        `${projectPath(projectId)}/automation-assets/${assetId}/heals`, 'POST',
+        { requestKey, failedRunId, diagnosis, mapping })
+      if (!Number.isSafeInteger(candidate.versionNo) || candidate.versionNo < 1)
+        throw new Error('自愈候选版本无效，未启动浏览器验证')
+      const run = await runWithAutomationFlow(projectId, assetId, targetUrl, 'UI', flow.id,
+        (activeBinding, caseTitle) => runAITestWorkUiLocal(activeBinding, projectId, assetId, targetUrl,
+          (params || {}) as Record<string, string>, candidate.versionNo, headless ?? true, caseTitle, true))
+      return asText({ candidateVersion: candidate.versionNo, healVerified: run.result === 'PASS', ...run })
     },
   }))
 
