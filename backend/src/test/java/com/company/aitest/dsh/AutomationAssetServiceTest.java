@@ -351,7 +351,7 @@ class AutomationAssetServiceTest {
         assertDoesNotThrow(() -> LogAssertionPolicy.evidence(mapper, mapping, "PASS", evidence));
         JsonNode required = mapping.deepCopy();
         ((ObjectNode) required.path("logAssertions").get(0)).put("required", true);
-        assertThrows(BusinessException.class, () -> LogAssertionPolicy.evidence(mapper, required, "PASS", evidence));
+        assertDoesNotThrow(() -> LogAssertionPolicy.evidence(mapper, required, "PASS", evidence));
         JsonNode invalid = mapping.deepCopy();
         ((ObjectNode) invalid.path("runtimeData").path("visitorCompany")).put("maxLength", 0);
         assertThrows(BusinessException.class, () -> service.canonical(invalid, "TC-001"));

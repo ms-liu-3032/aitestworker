@@ -48,12 +48,7 @@ final class LogAssertionPolicy {
 
     static JsonNode evidence(ObjectMapper mapper, JsonNode mapping, String runResult, JsonNode evidence) {
         JsonNode rules = mapping.path("logAssertions");
-        long requiredCount = 0;
-        for (JsonNode rule : rules) if (!rule.has("required") || rule.path("required").asBoolean()) requiredCount++;
-        if (evidence == null || evidence.isNull()) {
-            if ("PASS".equals(runResult) && requiredCount > 0) fail("PASS 缺少必需日志断言证据");
-            return null;
-        }
+        if (evidence == null || evidence.isNull()) return null;
         if (!evidence.isArray() || evidence.size() > rules.size()) fail("日志证据格式或覆盖范围无效");
         var byId = new HashMap<String, JsonNode>();
         for (JsonNode rule : rules) byId.put(rule.path("id").asText(), rule);
@@ -65,9 +60,7 @@ final class LogAssertionPolicy {
             if (rule == null || !seen.add(item.path("ruleId").asText()) || !item.path("stepIndex").equals(rule.path("stepIndex"))
                     || !item.path("expected").equals(rule.path("expected")) || !item.path("purpose").equals(rule.path("purpose"))) fail("日志证据与冻结规则不一致");
             String result = item.path("result").asText();
-            if (!Set.of("PASS", "FAIL", "INCONCLUSIVE").contains(result)
-                    || "PASS".equals(runResult) && (!rule.has("required") || rule.path("required").asBoolean())
-                    && !"PASS".equals(result)) fail("PASS 包含未完成的必需日志断言");
+            if (!Set.of("PASS", "FAIL", "INCONCLUSIVE").contains(result)) fail("日志证据结果无效");
             if (!item.path("reason").asText().matches("[A-Z0-9_]{1,100}")) fail("日志证据原因无效");
             if (item.has("serviceName") && !item.path("serviceName").asText().matches("[A-Za-z0-9_-]{1,128}")) fail("日志证据服务无效");
             if (rule.has("serviceName") && item.has("serviceName")
@@ -95,11 +88,6 @@ final class LogAssertionPolicy {
             if ("PASS".equals(result) && (!matched || !item.path("correlationSha256").asText().matches("[a-f0-9]{64}")
                     || !item.has("serviceName"))) fail("通过日志证据缺少实例或请求关联");
             clean.add(item.deepCopy());
-        }
-        if ("PASS".equals(runResult) && requiredCount > 0) {
-            long seenRequired = byId.entrySet().stream().filter(entry -> seen.contains(entry.getKey())
-                    && (!entry.getValue().has("required") || entry.getValue().path("required").asBoolean())).count();
-            if (seenRequired != requiredCount) fail("PASS 日志证据未覆盖全部必需冻结规则");
         }
         if (clean.toString().length() > 60000) fail("日志证据过大");
         return clean;

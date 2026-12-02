@@ -114,18 +114,22 @@ test('an action-side failure after dispatch is interrupted, not not-started', as
   } finally { globalThis.fetch = previous }
 })
 
-test('a required pre-action log failure remains not-started', async () => {
+test('log precheck failure never blocks the UI action', async () => {
+  let clicked = 0
   const page = { goto: async () => ({ status: () => 200 }), url: () => 'https://target.example/visit',
-    getByText: () => ({ waitFor: async () => {}, click: async () => assert.fail('action must not run') }),
-    locator: () => ({ innerText: async () => '' }) }
+    waitForResponse: async () => ({ headerValue: async () => null, body: async () => Buffer.from('{}') }),
+    getByText: () => ({ waitFor: async () => {}, count: async () => 1, click: async () => { clicked++ } }),
+    locator: () => ({ innerText: async () => '邀请成功' }) }
   const result = await runUiMapping(page, { ...mapping,
     steps: [{ ...mapping.steps[0], waitForResponse: { path: '/api/invitations' } }],
     logAssertions: [{ id: 'invite-created', stepIndex: 0, required: true,
       serviceName: 'visitor', purpose: 'BUSINESS_EVENT', expected: 'created' }] },
   new URL('https://target.example/visit'))
-  assert.equal(result.result, 'ENVIRONMENT_FAILURE')
-  assert.equal(result.executionState, 'NOT_STARTED')
-  assert.equal(result.completedStepCount, 0)
+  assert.equal(clicked, 1)
+  assert.equal(result.result, 'PASS')
+  assert.equal(result.executionState, 'COMPLETED')
+  assert.equal(result.completedStepCount, 1)
+  assert.equal(result.logEvidence[0].result, 'INCONCLUSIVE')
 })
 
 test('locator failure is eligible for heal; failed evidence upload leaves run pending', async () => {

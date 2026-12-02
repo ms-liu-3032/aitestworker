@@ -59,7 +59,7 @@ test('all replicas get pre-action checkpoints; only fresh complete correlated lo
   assert.doesNotMatch(JSON.stringify(logs.evidence), /trace-123|matchedLine"|platform|https:/)
   const rerun = new LogAssertionRun(runtime, mapping)
   await rerun.beforeStep(0)
-  await assert.rejects(rerun.afterStep(0, { headers: {}, body: { traceId: 'trace-123' } }), /LOG_FAIL:/)
+  await rerun.afterStep(0, { headers: {}, body: { traceId: 'trace-123' } })
   assert.equal(rerun.evidence[0].result, 'FAIL')
 })
 
@@ -69,7 +69,7 @@ test('instance change during action and correlation failure yield inconclusive r
     const logs = new LogAssertionRun(runtime, mapping)
     await logs.beforeStep(0)
     if (mode === 'instance') state.rows = [source('replacement')]
-    await assert.rejects(logs.afterStep(0, { headers: {}, body: mode === 'correlation' ? {} : { traceId: 'trace-123' } }), /LOG_INCONCLUSIVE/)
+    await logs.afterStep(0, { headers: {}, body: mode === 'correlation' ? {} : { traceId: 'trace-123' } })
     assert.equal(logs.evidence[0].result, 'INCONCLUSIVE')
     assert.equal(state.reads.filter(row => row.range === 'bytes=-1024').length, 2)
   }
@@ -85,7 +85,7 @@ test('same environment requires explicit admin URL and rejects origin switching'
   assert.equal(runtime.baseUrl, undefined)
 })
 
-test('API run merges log outcome, preserves retry payload, and prevents mutation if preflight is unavailable', async t => {
+test('API run records log diagnostics without blocking the request or case result', async t => {
   const originalFetch = globalThis.fetch
   t.after(() => { globalThis.fetch = originalFetch })
   for (const mode of ['pass', 'missing', 'denied', 'pending']) {
@@ -107,8 +107,8 @@ test('API run merges log outcome, preserves retry payload, and prevents mutation
     }
     const result = await executeApiAutomationAsset({ serverUrl: 'https://hub.example', agentToken: 'agent' }, 18, 5,
       'https://target.example/vsk/main/', {}, 1, root, runtime)
-    assert.equal(result.result, mode === 'missing' ? 'ASSERTION_FAILURE' : mode === 'denied' ? 'ENVIRONMENT_FAILURE' : 'PASS')
-    assert.equal(actions, mode === 'denied' ? 0 : 1)
+    assert.equal(result.result, 'PASS')
+    assert.equal(actions, 1)
     assert.equal(saved[1].logEvidence[0].result, mode === 'missing' ? 'FAIL' : mode === 'denied' ? 'INCONCLUSIVE' : 'PASS')
     assert.doesNotMatch(JSON.stringify(saved), /trace-123|matchedLine"|password/)
     assert.equal((await readFile(result.reportPath)).subarray(0, 4).toString(), '%PDF')
@@ -116,7 +116,7 @@ test('API run merges log outcome, preserves retry payload, and prevents mutation
   }
 })
 
-test('UI response observation feeds the same saved rule and fails overall if log evidence is missing', async t => {
+test('UI response observation records log failure without changing the UI result', async t => {
   for (const emit of [true, false]) {
     const { runtime, state } = await fixture(t)
     let resolveResponse
@@ -131,12 +131,12 @@ test('UI response observation feeds the same saved rule and fails overall if log
     const ui = { caseNo: 'TC-UI', page: '/vsk/main/', steps: [{ type: 'click', locator: { by: 'text', value: '邀请' },
       waitForResponse: { path: mapping.steps[0].path } }], assertions: [{ by: 'text', value: '完成' }], logAssertions: [rule] }
     const result = await runUiMapping(page, ui, new URL('https://target.example/vsk/main/'), {}, runtime)
-    assert.equal(result.result, emit ? 'PASS' : 'ASSERTION_FAILURE')
+    assert.equal(result.result, 'PASS')
     assert.equal(result.logEvidence[0].result, emit ? 'PASS' : 'FAIL')
   }
 })
 
-test('optional log evidence never blocks the UI action when the log platform is unavailable', async () => {
+test('log evidence never blocks the UI action when the log platform is unavailable', async () => {
   let clicked = 0
   const target = { async waitFor() {}, async count() { return 1 }, async click() { clicked++ } }
   const page = { goto: async () => ({ status: () => 200 }), url: () => 'https://target.example/vsk/main/',
@@ -144,7 +144,7 @@ test('optional log evidence never blocks the UI action when the log platform is 
     getByText: () => target, locator: () => ({ innerText: async () => '完成' }) }
   const ui = { caseNo: 'TC-OPTIONAL-LOG', page: '/vsk/main/', steps: [{ type: 'click', locator: { by: 'text', value: '提交' },
     waitForResponse: { path: '/api/submit' } }], assertions: [{ by: 'text', value: '完成' }],
-    logAssertions: [{ ...rule, required: false, stepIndex: 0 }] }
+    logAssertions: [{ ...rule, required: true, stepIndex: 0 }] }
   const result = await runUiMapping(page, ui, new URL('https://target.example/vsk/main/'))
   assert.equal(clicked, 1)
   assert.equal(result.result, 'PASS')

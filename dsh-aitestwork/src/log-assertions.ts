@@ -89,17 +89,15 @@ export class LogAssertionRun {
     } catch (error) {
       for (const rule of rules) this.record(rule, 'INCONCLUSIVE', error instanceof Error ? error.message : 'LOG_PRECHECK_FAILED')
       this.discard(stepIndex)
-      if (rules.some(rule => rule.required !== false)) {
-        throw new Error('LOG_PRECHECK_FAILED: 必需日志证据不可用，测试动作尚未执行；请连接日志平台、校准映射或将非必要规则标为 required=false')
-      }
     }
   }
   async afterStep(stepIndex: number, observation: Observation) {
     for (const rule of (this.mapping.logAssertions || []).filter(rule => rule.stepIndex === stepIndex)) {
       const prepared = this.prepared.get(rule.id)
       if (!prepared || !this.runtime) {
-        if (rule.required === false) continue
-        throw new Error('LOG_CHECKPOINT_MISSING')
+        if (!this.evidence.some(item => item.ruleId === rule.id && item.stepIndex === stepIndex))
+          this.record(rule, 'INCONCLUSIVE', 'LOG_CHECKPOINT_MISSING')
+        continue
       }
       try {
         const current = selectLogSources(await this.runtime.instances(), '', prepared.serviceName)
@@ -119,10 +117,6 @@ export class LogAssertionRun {
         this.record(rule, 'INCONCLUSIVE', error instanceof Error && /^[A-Z0-9_]{1,100}$/.test(error.message) ? error.message : 'LOG_READ_FAILED')
       } finally { this.discardRule(rule.id) }
     }
-    const required = new Set((this.mapping.logAssertions || []).filter(rule => rule.required !== false).map(rule => rule.id))
-    const failed = this.evidence.filter(item => item.stepIndex === stepIndex && required.has(item.ruleId))
-      .find(item => item.result !== 'PASS')
-    if (failed) throw new Error(`LOG_${failed.result}: ${failed.reason}`)
   }
   private record(rule: LogRule, result: string, reason: string) {
     this.evidence.push({ ruleId: rule.id, stepIndex: rule.stepIndex, purpose: rule.purpose,

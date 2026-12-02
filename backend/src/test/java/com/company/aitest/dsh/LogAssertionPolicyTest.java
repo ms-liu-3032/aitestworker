@@ -32,18 +32,18 @@ class LogAssertionPolicyTest {
         LogAssertionPolicy.validateMapping(mapping(), true);
         assertEquals(evidence(), LogAssertionPolicy.evidence(mapper, mapping(), "PASS", evidence()));
     }
-    @Test void requiresFullFrozenLogCoverageForPass() throws Exception {
-        assertThrows(BusinessException.class, () -> LogAssertionPolicy.evidence(mapper, mapping(), "PASS", null));
-        assertThrows(BusinessException.class, () -> LogAssertionPolicy.evidence(mapper, mapping(), "PASS", mapper.createArrayNode()));
+    @Test void logCoverageIsOptionalButSubmittedEvidenceMustMatchFrozenRules() throws Exception {
+        assertNull(LogAssertionPolicy.evidence(mapper, mapping(), "PASS", null));
+        assertEquals(mapper.createArrayNode(), LogAssertionPolicy.evidence(mapper, mapping(), "PASS", mapper.createArrayNode()));
         var changed = evidence(); ((ObjectNode) changed.get(0)).put("expected", "anything");
         assertThrows(BusinessException.class, () -> LogAssertionPolicy.evidence(mapper, mapping(), "PASS", changed));
         var duplicate = evidence(); duplicate.add(duplicate.get(0).deepCopy());
         assertThrows(BusinessException.class, () -> LogAssertionPolicy.evidence(mapper, mapping(), "PASS", duplicate));
     }
-    @Test void inconclusiveCannotVerifyAssetButMayBeStoredAsFailedRun() throws Exception {
+    @Test void inconclusiveLogEvidenceDoesNotChangeCasePass() throws Exception {
         var unavailable = evidence();
         ((ObjectNode) unavailable.get(0)).put("result", "INCONCLUSIVE").put("reason", "LOG_INSTANCE_SET_CHANGED").set("instances", mapper.createArrayNode());
-        assertThrows(BusinessException.class, () -> LogAssertionPolicy.evidence(mapper, mapping(), "PASS", unavailable));
+        assertEquals(unavailable, LogAssertionPolicy.evidence(mapper, mapping(), "PASS", unavailable));
         assertEquals(unavailable, LogAssertionPolicy.evidence(mapper, mapping(), "ENVIRONMENT_FAILURE", unavailable));
     }
     @Test void rejectsSecretsHostsAndUnboundedRules() throws Exception {
