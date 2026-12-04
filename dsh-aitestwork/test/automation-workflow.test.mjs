@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, writeFile, readFile, mkdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -51,7 +51,7 @@ test('workflow reads reusable candidates and reviewed rules before running', asy
   } finally { globalThis.fetch = prior; await rm(root, { recursive: true, force: true }) }
 })
 
-test('API result writes only digests and outcome to Hub; report and evidence stay local', async () => {
+test('API result writes only digests and outcome to AITestWork; report and evidence stay local', async () => {
   const prior = globalThis.fetch
   const root = await mkdtemp(join(tmpdir(), 'aitest-flow-'))
   try {
@@ -80,7 +80,7 @@ test('missing recall fails closed without running', async () => {
   const prior = globalThis.fetch
   const root = await mkdtemp(join(tmpdir(), 'aitest-flow-'))
   try {
-    globalThis.fetch = async () => { throw new Error('Hub unavailable') }
+    globalThis.fetch = async () => { throw new Error('AITestWork unavailable') }
     const store = new AutomationWorkflowStore(root)
     const flow = await store.start(binding, { projectId: 2, assetId: 12, kind: 'API',
       scenario: '查询接口', targetUrl: 'https://app.example/' })
@@ -102,6 +102,82 @@ test('missing local evidence never posts result and remains incomplete', async (
     const result = await store.execute(flow, async () => execution({ ...paths, apiEvidencePath: '/missing/evidence.json' }), binding)
     assert.equal(result.result, 'INCOMPLETE')
     assert.equal(calls.filter(([path]) => path.endsWith('/local-runs')).length, 0)
+  } finally { globalThis.fetch = prior; await rm(root, { recursive: true, force: true }) }
+})
+
+test('execution timeout aborts, reaches a durable terminal state and needs confirmed one-time retry', async () => {
+  const prior = globalThis.fetch
+  const root = await mkdtemp(join(tmpdir(), 'aitest-flow-'))
+  try {
+    stub([])
+    const store = new AutomationWorkflowStore(root, { executionTimeoutMs: 1_000, heartbeatMs: 50, staleAfterMs: 2_000 })
+    const flow = await store.start(binding, { projectId: 2, assetId: 31, kind: 'API',
+      scenario: '超时接口', targetUrl: 'https://api.example/' })
+    let aborted = false
+    const result = await store.execute(flow, signal => new Promise(() => {
+      signal.addEventListener('abort', () => { aborted = true }, { once: true })
+    }), binding)
+    assert.equal(aborted, true)
+    assert.equal(result.result, 'INCOMPLETE')
+    assert.equal(result.nodes.find(item => item.name === 'EXECUTE').status, 'FAILED')
+    assert.match(result.nodes.find(item => item.name === 'EXECUTE').error, /超过 1 秒/)
+    assert.match(result.retryNonce, /^[a-f0-9-]{36}$/)
+    await assert.rejects(store.prepareRetry(flow.id, flow.principal, result.retryNonce, false), /必须先核对/)
+    await assert.rejects(store.prepareRetry(flow.id, flow.principal, randomUUID(), true), /令牌无效/)
+    const retry = await store.prepareRetry(flow.id, flow.principal, result.retryNonce, true)
+    assert.equal(retry.result, 'RUNNING')
+    assert.equal(retry.executionAttempt, 2)
+    assert.equal(retry.nodes.find(item => item.name === 'EXECUTE').status, 'PENDING')
+    assert.equal(retry.retryNonce, undefined)
+  } finally { globalThis.fetch = prior; await rm(root, { recursive: true, force: true }) }
+})
+
+test('stale running workflow and expired lease are recovered without replaying the business action', async () => {
+  const prior = globalThis.fetch
+  const root = await mkdtemp(join(tmpdir(), 'aitest-flow-'))
+  try {
+    stub([])
+    const store = new AutomationWorkflowStore(root, { executionTimeoutMs: 1_000, heartbeatMs: 50, staleAfterMs: 1_000 })
+    const flow = await store.start(binding, { projectId: 2, assetId: 32, kind: 'API',
+      scenario: '遗留接口', targetUrl: 'https://api.example/' })
+    const file = join(root, `${flow.id}.json`)
+    const stale = JSON.parse(await readFile(file, 'utf8'))
+    const old = new Date(Date.now() - 10_000).toISOString()
+    stale.nodes.find(item => item.name === 'EXECUTE').status = 'RUNNING'
+    stale.nodes.find(item => item.name === 'EXECUTE').updatedAt = old
+    stale.lastHeartbeatAt = old
+    stale.updatedAt = old
+    await writeFile(file, JSON.stringify(stale))
+    const lock = `${file}.lock`
+    await mkdir(lock)
+    await writeFile(join(lock, 'lease.json'), JSON.stringify({ token: randomUUID(), workflowId: flow.id,
+      pid: 999999, heartbeatAt: old, expiresAt: old }))
+    const recovered = await store.recoverStale(flow.principal)
+    assert.equal(recovered.recoveredCount, 1)
+    assert.equal(recovered.recovered[0].workflowId, flow.id)
+    const current = await store.get(flow.id, flow.principal)
+    assert.equal(current.result, 'INCOMPLETE')
+    assert.equal(current.nodes.find(item => item.name === 'EXECUTE').status, 'FAILED')
+    assert.match(current.nodes.find(item => item.name === 'EXECUTE').error, /结果未知/)
+  } finally { globalThis.fetch = prior; await rm(root, { recursive: true, force: true }) }
+})
+
+test('workflow lease rejects concurrent execution while the first attempt is active', async () => {
+  const prior = globalThis.fetch
+  const root = await mkdtemp(join(tmpdir(), 'aitest-flow-'))
+  try {
+    const paths = await files(root)
+    stub([])
+    const store = new AutomationWorkflowStore(root, { executionTimeoutMs: 2_000, heartbeatMs: 50, staleAfterMs: 4_000 })
+    const flow = await store.start(binding, { projectId: 2, assetId: 33, kind: 'API',
+      scenario: '并发接口', targetUrl: 'https://api.example/' })
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    const first = store.execute(flow, async () => { await gate; return execution(paths) }, binding)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    await assert.rejects(store.execute(flow, async () => execution(paths), binding), /已在执行/)
+    release()
+    assert.equal((await first).result, 'PASS')
   } finally { globalThis.fetch = prior; await rm(root, { recursive: true, force: true }) }
 })
 
@@ -137,6 +213,42 @@ test('suite reports missing fixed asset IDs and finishes when all local results 
     const repeated = await suites.finalize(suite.id, binding)
     assert.equal(repeated.reportPath, complete.reportPath)
     assert.equal(repeated.reportCreated, false)
+  } finally { globalThis.fetch = prior; await rm(root, { recursive: true, force: true }) }
+})
+
+test('deferred suite is durable, discoverable by single-flight key and prepared later', async () => {
+  const prior = globalThis.fetch
+  const root = await mkdtemp(join(tmpdir(), 'aitest-flow-'))
+  try {
+    stub([])
+    const workflows = new AutomationWorkflowStore(root)
+    const suites = new AutomationSuiteStore(workflows, root)
+    const suite = await suites.start(binding, 2, [
+      { assetId: 21, kind: 'UI', scenario: '列表查询', targetUrl: 'https://ui.example/path' },
+      { assetId: 22, kind: 'API', scenario: '接口查询', targetUrl: 'https://ui.example/api' },
+    ], [], true)
+    assert.equal(suite.result, 'RUNNING')
+    assert.equal(suite.items.every(item => item.status === 'PENDING' && !item.workflowId), true)
+    const active = await suites.findActive(suite.principal, 2, 'https://ui.example')
+    assert.equal(active.id, suite.id)
+    const prepared = await suites.prepare(suite.id, binding)
+    assert.equal(prepared.items.every(item => item.workflowId && item.status === 'READY'), true)
+  } finally { globalThis.fetch = prior; await rm(root, { recursive: true, force: true }) }
+})
+
+test('suite creation is single-flight for the same connection, project and target origin', async () => {
+  const prior = globalThis.fetch
+  const root = await mkdtemp(join(tmpdir(), 'aitest-flow-'))
+  try {
+    stub([])
+    const workflows = new AutomationWorkflowStore(root)
+    const suites = new AutomationSuiteStore(workflows, root)
+    const items = [{ assetId: 41, kind: 'API', scenario: '唯一套件', targetUrl: 'https://api.example/path' }]
+    const first = await suites.startExclusive(binding, 2, items, [], true)
+    const second = await suites.startExclusive(binding, 2, items, [], true)
+    assert.equal(first.existing, false)
+    assert.equal(second.existing, true)
+    assert.equal(second.suite.id, first.suite.id)
   } finally { globalThis.fetch = prior; await rm(root, { recursive: true, force: true }) }
 })
 

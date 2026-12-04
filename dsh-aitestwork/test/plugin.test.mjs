@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
+import { randomUUID } from 'node:crypto'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { apply } from '../dist/index.js'
 import { parseServerUrl } from '../dist/client.js'
 import { applyMappingEdits } from '../dist/asset-reuse.js'
@@ -19,7 +23,10 @@ function harness() {
     tools: { register(tool) { tools.set(tool.name, tool) } },
     commands: { register(command) { commands.set(command.name, command) } },
     skills: { register(skill) { skills.set(skill.name, skill) } },
-    systemPrompt: { section(section) { promptSections.set(section.name, section) } },
+    systemPrompt: { section(section) {
+      if (promptSections.has(section.name)) throw new Error(`duplicate prompt section: ${section.name}`)
+      promptSections.set(section.name, section)
+    } },
     on(event, listener) { events.set(event, listener) },
     credentials: {
       async resolve() { return secret ? { value: secret, source: 'test' } : undefined },
@@ -32,12 +39,10 @@ function harness() {
 }
 
 test('full batch automation guidance requires orchestration and complete ID reconciliation', () => {
-  const { promptSections, skills } = harness()
-  assert.match(promptSections.get('aitestwork:complete-batch-automation').text, /workflow/)
+  const { promptSections, skills, tools } = harness()
+  assert.match(promptSections.get('aitestwork:complete-batch-automation').text, /suiteId/)
   assert.match(promptSections.get('aitestwork:complete-batch-automation').text, /aitestwork_begin_automation_suite/)
-  assert.ok(['local-test-mode', 'case-design-preflight', 'complete-batch-automation',
-    'reuse-before-ui-automation'].reduce((sum, name) =>
-    sum + promptSections.get(`aitestwork:${name}`).text.length, 0) < 600)
+  assert.ok([...promptSections.values()].reduce((sum, section) => sum + section.text.length, 0) < 1000)
   const content = skills.get('aitestwork').content
   assert.match(content, /expectedIds/)
   assert.match(content, /got < expected/)
@@ -46,6 +51,42 @@ test('full batch automation guidance requires orchestration and complete ID reco
   assert.match(content, /failureStepIndex.*failureReason.*reportPath/)
   assert.match(content, /0 个成员启动/)
   assert.match(content, /只续做未确认的动作/)
+  assert.match(content, /aitestwork_recover_stale_workflows/)
+  assert.match(content, /retryNonce/)
+  assert.equal(tools.has('aitestwork_recover_stale_workflows'), true)
+  assert.equal(tools.has('aitestwork_retry_automation_workflow'), true)
+})
+
+test('retrying an interrupted workflow requires a host confirmation and one-time nonce', async () => {
+  const { tools, commands, events } = harness()
+  const id = randomUUID()
+  const nonce = randomUUID()
+  const root = join(homedir(), '.dsh', 'aitestwork-workflows')
+  const file = join(root, `${id}.json`)
+  globalThis.fetch = async url => {
+    if (new URL(url).pathname !== '/api/aitestwork/dsh/bind') throw new Error(`unexpected ${url}`)
+    return { ok: true, status: 200, json: async () => ({ success: true,
+      data: { userToken: 'user_secret', agentToken: 'agent_secret', userId: 9, connectionId: 3 } }) }
+  }
+  try {
+    await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+    await mkdir(root, { recursive: true })
+    const now = new Date().toISOString()
+    await writeFile(file, JSON.stringify({ id, principal: JSON.stringify(['https://hub.example', 9, 3]),
+      projectId: 2, assetId: 81, kind: 'UI', targetOrigin: 'https://target.example', scenario: '写入测试',
+      branch: 'REUSE', result: 'INCOMPLETE', retryNonce: nonce, createdAt: now, updatedAt: now,
+      nodes: ['RECALL', 'RULE_SNAPSHOT', 'BRANCH', 'EXECUTE', 'EVIDENCE', 'REPORT', 'VERDICT'].map(name => ({
+        name, status: name === 'EXECUTE' ? 'FAILED' : ['RECALL', 'RULE_SNAPSHOT', 'BRANCH'].includes(name) ? 'PASS' : 'PENDING',
+      })) }), { mode: 0o600 })
+    const approval = await events.get('tools/pre-execute')({ name: 'aitestwork_retry_automation_workflow',
+      arguments: { workflowId: id, retryNonce: nonce, safeToRetry: true } }, async () => ({ kind: 'continue' }))
+    assert.equal(approval.kind, 'ask')
+    assert.match(approval.reason, /业务结果未知/)
+    assert.match(approval.reason, /不会产生重复写入/)
+    await assert.rejects(tools.get('aitestwork_retry_automation_workflow').execute({
+      workflowId: id, retryNonce: nonce, safeToRetry: false,
+    }), /必须先核对/)
+  } finally { await rm(file, { force: true }) }
 })
 
 test('rule coverage uses a server verdict and host-reviewed user confirmation', async () => {
@@ -67,7 +108,7 @@ test('rule coverage uses a server verdict and host-reviewed user confirmation', 
         obligations: [{ ruleCode: 'UI_REQUIRED_FIELD', fieldLabel: '手机号', sourceBasis: '需求' }] }
     return { ok: true, status: 200, json: async () => ({ success: true, data }) }
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   await tools.get('aitestwork_start_ui_coverage').execute({ projectId: 18, taskKey: 'regression-1',
     targetOrigin: 'https://target.example' })
   await tools.get('aitestwork_get_ui_coverage').execute({ projectId: 18, taskId: 10 })
@@ -105,7 +146,7 @@ test('changed UI requirement finds the existing mapping before a new script is d
     else throw new Error(`unexpected request ${path}`)
     return { ok: true, status: 200, json: async () => ({ success: true, data }) }
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   const found = JSON.parse(await tools.get('aitestwork_find_auto_asset_candidates').execute({
     projectId: 2, change: '原来手机号必填，改成手机号或邮箱至少填写一个',
   }))
@@ -115,6 +156,37 @@ test('changed UI requirement finds the existing mapping before a new script is d
   assert.equal(found.candidates.length, 1)
   assert.deepEqual(requested, ['/api/aitestwork/dsh/bind', '/api/aitestwork/dsh/tools/projects/2/automation-assets',
     '/api/aitestwork/dsh/user/projects/2/drafts'])
+})
+
+test('reuse-first tools discover both scopes and adopt a frozen version into the target project', async () => {
+  const { tools, commands } = harness()
+  const calls = []
+  globalThis.fetch = async (url, options) => {
+    const parsed = new URL(url)
+    calls.push({ path: parsed.pathname, search: parsed.search, method: options.method,
+      body: options.body && JSON.parse(options.body) })
+    const data = parsed.pathname === '/api/aitestwork/dsh/bind'
+      ? { userToken: 'user_secret', agentToken: 'agent_secret', userId: 9, connectionId: 3 }
+      : parsed.pathname.endsWith('/candidates')
+        ? [{ scope: 'REUSABLE', publicationId: 7, sourceProjectId: 2, caseTitle: '访客邀请' }]
+        : { id: 88, projectId: 18, status: 'DRAFT' }
+    return { ok: true, status: 200, json: async () => ({ success: true, data }) }
+  }
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  const found = JSON.parse(await tools.get('aitestwork_prepare_auto_execution').execute({
+    projectId: 18, scenario: '访客邀请', assetType: 'UI',
+  }))
+  assert.equal(found[0].publicationId, 7)
+  const adopted = JSON.parse(await tools.get('aitestwork_adopt_reusable_automation').execute({
+    projectId: 18, publicationId: 7, workSessionId: 6, requestKey: 'reuse-7', caseKind: 'DRAFT', caseId: 42,
+    scenario: '执行访客邀请主流程', compatibilityDecision: 'FIT',
+    compatibilityBasis: '目标用例与冻结映射的入口、操作步骤和结果断言一致，数据运行时注入',
+  }))
+  assert.equal(adopted.status, 'DRAFT')
+  assert.match(calls[1].search, /projectId=18/)
+  assert.deepEqual(calls[2].body, { workSessionId: 6, requestKey: 'reuse-7', caseKind: 'DRAFT', caseId: 42,
+    scenario: '执行访客邀请主流程', compatibilityDecision: 'FIT',
+    compatibilityBasis: '目标用例与冻结映射的入口、操作步骤和结果断言一致，数据运行时注入' })
 })
 
 test('UI reuse search also finds titled formal cases without exposing full case text', async () => {
@@ -135,13 +207,18 @@ test('UI reuse search also finds titled formal cases without exposing full case 
     else throw new Error(`unexpected request ${path}`)
     return { ok: true, status: 200, json: async () => ({ success: true, data }) }
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   const found = JSON.parse(await tools.get('aitestwork_find_auto_asset_candidates').execute({
     projectId: 2, change: '邮箱提交条件改变',
   }))
   assert.equal(found.candidates[0].assetId, 30)
   assert.equal(found.candidates[0].caseKind, 'FORMAL')
   assert.equal(JSON.stringify(found).includes('敏感的完整历史步骤'), false)
+  const pinned = JSON.parse(await tools.get('aitestwork_find_auto_asset_candidates').execute({
+    projectId: 2, change: '与标题无关的二维码场景', allowSourceAssetId: 30,
+  }))
+  assert.equal(pinned.explicitlyAllowedSourceAssetId, 30)
+  assert.equal(pinned.candidates.some(item => item.assetId === 30), true)
 })
 
 test('UI asset copy preserves unaffected steps and creates a revision from small edits', async () => {
@@ -172,7 +249,7 @@ test('UI asset copy preserves unaffected steps and creates a revision from small
     } else throw new Error(`unexpected request ${path}`)
     return { ok: true, status: 200, json: async () => ({ success: true, data }) }
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   const result = JSON.parse(await tools.get('aitestwork_copy_ui_asset_version').execute({
     projectId: 2, sourceAssetId: 21, sourceVersionNo: 3, mode: 'REVISE', expectedVersion: 3,
     requestKey: 'change-1', changeReason: '需求改为手机或邮箱至少填写一项', edits: [
@@ -203,6 +280,21 @@ test('UI asset copy preserves unaffected steps and creates a revision from small
   assert.throws(() => applyMappingEdits(original, [
     { operation: 'remove', section: 'steps', index: 9 },
   ], 'DSH-12'), /序号无效/)
+  assert.throws(() => applyMappingEdits(original, [
+    { operation: 'replace', section: 'steps', index: 9, value: {} },
+    { operation: 'remove', section: 'assertions', index: 7 },
+  ], 'DSH-12'), /校验失败（2 项）/)
+})
+
+test('local log tools register without binding and refuse reads before dedicated connection', async () => {
+  const { tools, promptSections } = harness()
+  for (const suffix of ['connect', 'instances', 'checkpoint', 'assert_contains', 'tail', 'discard_checkpoint', 'disconnect']) {
+    assert.ok(tools.has(`aitestwork_local_log_${suffix}`))
+  }
+  assert.equal([...promptSections.keys()].filter(name => name === 'aitestwork:admin-log-assertions').length, 1)
+  await assert.rejects(tools.get('aitestwork_local_log_instances').execute({}), /CONNECT_FIRST/)
+  assert.match(promptSections.get('aitestwork:admin-log-assertions').text, /完整日志平台根 URL/)
+  assert.match(promptSections.get('aitestwork:admin-log-assertions').text, /不从业务 targetUrl 推导/)
 })
 
 test('AITestWork case design requires a live rule and context preflight before work starts', async () => {
@@ -215,7 +307,7 @@ test('AITestWork case design requires a live rule and context preflight before w
     if (url.endsWith('/api/aitestwork/dsh/tools/projects/2/work-sessions')) { workStarted = true; throw new Error('unexpected work start') }
     throw new Error('backend unavailable')
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   await assert.rejects(tools.get('aitestwork_start_work').execute({ projectId: 2,
     requirementText: '访客审批', tomMode: 'PROJECT_TOM' }), /aitestwork_prepare_case_design/)
   await assert.rejects(tools.get('aitestwork_prepare_case_design').execute({ projectId: 2,
@@ -245,7 +337,7 @@ test('supplemental context always uses the initial mode saved in its work sessio
     }
     return { ok: true, status: 200, json: async () => ({ success: true, data }) }
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   for (const [workSessionId, expectedMode] of modes) {
     await tools.get('aitestwork_get_design_context').execute({ projectId: 2, workSessionId,
       requirementText: '访客补查', tomMode: 'DIRECT' })
@@ -302,7 +394,7 @@ test('case design refuses to proceed when the Wiki inventory is unavailable', as
     if (url.includes('/wiki/context?')) return respond({})
     throw new Error(`unexpected URL ${url}`)
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   await assert.rejects(tools.get('aitestwork_prepare_case_design').execute({ projectId: 2,
     requirementText: '访客审批', tomMode: 'PROJECT_TOM' }), /Wiki 正文\/概况/)
   await assert.rejects(tools.get('aitestwork_start_work').execute({ projectId: 2,
@@ -320,7 +412,7 @@ test('Wiki and formal case detail tools return full text through bound project r
     if (url.endsWith('/projects/2/cases/11')) return respond({ id: 11, steps: '1. 打开邀请记录', expectedResult: '1. 显示邀请记录列表' })
     throw new Error(`unexpected URL ${url}`)
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   const wiki = JSON.parse(await tools.get('aitestwork_get_wiki_entry').execute({ projectId: 2, entryId: 7 }))
   const formal = JSON.parse(await tools.get('aitestwork_get_test_case_detail').execute({ projectId: 2, caseId: 11 }))
   assert.equal(wiki.content.length, '完整规则'.repeat(300).length)
@@ -338,7 +430,7 @@ test('asset proposal tools use bound agent routes and do not call Web admin APIs
     requests.push({ url, options })
     return respond({ status: 'PENDING_REVIEW' })
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   const wiki = JSON.parse(await tools.get('aitestwork_propose_wiki').execute({ projectId: 18, workSessionId: 6,
     packName: '访客实现', entries: [{ type: 'IMPLEMENTATION', title: '邀请入口', content: '邀请记录页面点击新增按钮', source: '浏览器实测' }] }))
   await tools.get('aitestwork_propose_tom').execute({ projectId: 18, workSessionId: 6,
@@ -369,47 +461,51 @@ test('automation edits and deletions use bound asset ID and keep review in Web',
     const respond = data => ({ ok: true, status: 200, json: async () => ({ success: true, data }) })
     if (url.endsWith('/api/aitestwork/dsh/bind')) return respond({ userToken: 'user_secret', agentToken: 'agent_secret', userId: 9, connectionId: 3 })
     requests.push({ path: new URL(url).pathname, options })
+    if (options.method === 'GET' && new URL(url).pathname.endsWith('/automation-assets/5'))
+      return respond({ id: 5, status: 'VERIFIED', currentVersion: 2, latestVersion: 2 })
     return respond({ id: 5 })
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   await tools.get('aitestwork_revise_auto_asset').execute({ projectId: 18, assetId: 5,
     requestKey: 'revision-1', expectedVersion: 2, changeReason: '页面按钮名称已更改', mapping: { caseNo: 'TC-1' } })
   await tools.get('aitestwork_discard_auto_asset_candidate').execute({ projectId: 18, assetId: 5,
     versionNo: 3, reason: '候选定位错误' })
   await tools.get('aitestwork_delete_auto_asset').execute({ projectId: 18, assetId: 5, reason: '用例已经废弃' })
   assert.deepEqual(requests.map(item => item.path), [
+    '/api/aitestwork/dsh/tools/projects/18/automation-assets/5',
     '/api/aitestwork/dsh/tools/projects/18/automation-assets/5/versions',
     '/api/aitestwork/dsh/tools/projects/18/automation-assets/5/versions/3/discard',
     '/api/aitestwork/dsh/tools/projects/18/automation-assets/5/archive',
   ])
   assert.equal(requests.every(item => item.options.headers.Authorization === 'Bearer agent_secret'), true)
-  assert.equal(JSON.parse(requests[0].options.body).expectedVersion, 2)
+  assert.equal(JSON.parse(requests[1].options.body).expectedVersion, 2)
 })
 
-test('reuse-first preparation and adoption use the bound project and reject a fresh mapping with candidates', async () => {
+test('asset list labels pending candidates and revise rejects latestVersion as expectedVersion', async () => {
   const { tools, commands } = harness()
-  const calls = []
   globalThis.fetch = async (url, options) => {
     const path = new URL(url).pathname
     const respond = data => ({ ok: true, status: 200, json: async () => ({ success: true, data }) })
-    if (path.endsWith('/api/aitestwork/dsh/bind')) return respond({ userToken: 'user_secret', agentToken: 'agent_secret', userId: 9, connectionId: 3 })
-    calls.push({ path, method: options.method })
-    if (path.endsWith('/drafts/20')) return respond({ draft: { caseTitle: '访客预约', moduleName: '访客管理' } })
-    if (path.endsWith('/automation-publications/candidates')) return respond([{ scope: 'REUSABLE', assetId: 5, publicationId: 7, matchScore: 9 }])
-    return respond({ id: 19 })
+    if (path === '/api/aitestwork/dsh/bind') return respond({ userToken: 'user_secret', agentToken: 'agent_secret', userId: 9, connectionId: 3 })
+    if (path.endsWith('/automation-assets') && options.method === 'GET') return respond([
+      { id: 243, status: 'DEGRADED', currentVersion: 1, latestVersion: 3 },
+      { id: 241, status: 'VERIFIED', currentVersion: 2, latestVersion: 2 },
+    ])
+    if (path.endsWith('/automation-assets/243/versions/3')) return respond({ status: 'DRAFT' })
+    if (path.endsWith('/automation-assets/243')) return respond({
+      id: 243, status: 'DEGRADED', currentVersion: 1, latestVersion: 3,
+    })
+    throw new Error(`unexpected request ${path}`)
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
-  await tools.get('aitestwork_prepare_auto_execution').execute({ projectId: 18, scenario: '访客预约', assetType: 'UI' })
-  await assert.rejects(() => tools.get('aitestwork_create_auto_asset').execute({ projectId: 18,
-    workSessionId: 6, requestKey: 'new-mapping', caseKind: 'DRAFT', caseId: 20, assetType: 'UI',
-    freshReason: '模型自称全部候选不适用，这段话不能绕过召回门禁',
-    mapping: { caseNo: 'TC-20', page: '/test', steps: [], assertions: [] } }), /新建入口已关闭/)
-  await tools.get('aitestwork_adopt_reusable_automation').execute({ projectId: 18,
-    publicationId: 7, workSessionId: 6, requestKey: 'adopt-7', caseKind: 'DRAFT', caseId: 20,
-    scenario: '执行访客预约主流程', compatibilityDecision: 'FIT',
-    compatibilityBasis: '目标用例与冻结映射的入口、操作步骤和结果断言一致，数据运行时注入' })
-  assert.equal(calls.at(-1).path, '/api/aitestwork/dsh/tools/automation-publications/7/adopt')
-  assert.equal(calls.at(-1).method, 'POST')
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  const listed = JSON.parse(await tools.get('aitestwork_list_auto_assets').execute({ projectId: 18 }))
+  assert.equal(listed[0].effectiveVersion, 1)
+  assert.equal(listed[0].pendingVersion, 3)
+  assert.equal(listed[0].candidateStatus, 'DRAFT')
+  assert.match(listed[0].versionGuidance, /v1 为当前生效版.*v3 为待验证候选版/)
+  await assert.rejects(tools.get('aitestwork_revise_auto_asset').execute({ projectId: 18, assetId: 243,
+    requestKey: 'wrong-version', expectedVersion: 3, changeReason: '修订页面字段组合规则并重新验证', mapping: { caseNo: 'TC-243' } }),
+  /EXPECTED_VERSION_MISMATCH: expected=3 current=1.*不要使用 latestVersion=3/)
 })
 
 test('API automation tools remain under the bound agent routes', async () => {
@@ -419,14 +515,17 @@ test('API automation tools remain under the bound agent routes', async () => {
     const respond = data => ({ ok: true, status: 200, json: async () => ({ success: true, data }) })
     if (url.endsWith('/api/aitestwork/dsh/bind')) return respond({ userToken: 'user_secret', agentToken: 'agent_secret', userId: 9, connectionId: 3 })
     requests.push({ path: new URL(url).pathname, options })
-    if (url.includes('/user/projects/18/drafts/20')) return respond({ draft: { caseTitle: '接口自动化场景', moduleName: '通用模块' } })
-    if (url.includes('/automation-publications/candidates')) return respond([])
+    if (url.endsWith('/api/aitestwork/dsh/user/projects/18/drafts/20')) return respond({ draft: { caseTitle: '接口访问记录', moduleName: '访问记录' } })
+    if (new URL(url).pathname.endsWith('/automation-publications/candidates')) return respond([])
     return respond({ id: 17 })
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   await tools.get('aitestwork_create_auto_asset').execute({ projectId: 18, workSessionId: 6,
     requestKey: 'api-create', caseKind: 'DRAFT', caseId: 20, assetType: 'API',
-    mapping: { caseNo: 'TC-API-1', steps: [], assertions: [] } })
+    mapping: { schemaVersion: 3, caseNo: 'TC-API-1', regressionTier: 'REGRESSION', runtimeData: {},
+      expectedOutcomes: [{ id: 'e1', title: '接口返回成功', automation: 'REQUIRED' }],
+      knowledgeRefs: [{ type: 'CASE', id: 20 }], steps: [],
+      assertions: [{ stepIndex: 0, type: 'status', expected: 200, expectedRef: 'e1' }] } })
   assert.equal(tools.has('aitestwork_record_api_evidence'), false)
   assert.equal(tools.has('aitestwork_record_auto_run'), false)
   await tools.get('aitestwork_get_api_evidence').execute({ projectId: 18, assetId: 17, evidenceId: 2 })
@@ -442,6 +541,41 @@ test('API automation tools remain under the bound agent routes', async () => {
   assert.equal(requests.slice(1).every(item => item.options.headers.Authorization === 'Bearer agent_secret'), true)
 })
 
+test('fresh automation mapping checks reusable candidates before any write', async () => {
+  const { tools, commands } = harness()
+  const paths = []
+  globalThis.fetch = async (url, options = {}) => {
+    const path = new URL(url).pathname
+    paths.push(path)
+    const data = path === '/api/aitestwork/dsh/bind'
+      ? { userToken: 'user_secret', agentToken: 'agent_secret', userId: 9, connectionId: 3 }
+      : path === '/api/aitestwork/dsh/tools/projects/18/automation-assets' && options.method === 'POST'
+        ? { id: 99, status: 'DRAFT', currentVersion: 1 }
+      : path.endsWith('/drafts/20') ? { draft: { caseTitle: '访客邀请', moduleName: '邀请' } }
+        : [{ scope: 'REUSABLE', publicationId: 7, assetId: 4, matchScore: 9 }]
+    return { ok: true, status: 200, json: async () => ({ success: true, data }) }
+  }
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await assert.rejects(tools.get('aitestwork_create_auto_asset').execute({ projectId: 18,
+    workSessionId: 6, requestKey: 'new-1', caseKind: 'DRAFT', caseId: 20, assetType: 'UI',
+    freshReason: '模型自称全部候选不适用，这段话不能绕过召回门禁',
+    mapping: { schemaVersion: 3, caseNo: 'TC-1', page: '/visit', regressionTier: 'REGRESSION',
+      runtimeData: {}, expectedOutcomes: [], knowledgeRefs: [], steps: [], assertions: [] } }), /新建入口已关闭/)
+  assert.deepEqual(paths, ['/api/aitestwork/dsh/bind', '/api/aitestwork/dsh/user/projects/18/drafts/20',
+    '/api/aitestwork/dsh/tools/automation-publications/candidates'])
+  await assert.rejects(tools.get('aitestwork_create_auto_asset').execute({ projectId: 18,
+    workSessionId: 6, requestKey: 'new-2', caseKind: 'DRAFT', caseId: 20, assetType: 'UI',
+    forceNew: true, forceNewReason: '太短', mapping: { schemaVersion: 3, caseNo: 'TC-1', page: '/visit',
+      regressionTier: 'REGRESSION', runtimeData: {}, expectedOutcomes: [], knowledgeRefs: [], steps: [], assertions: [] } }),
+  /forceNew/)
+  const created = JSON.parse(await tools.get('aitestwork_create_auto_asset').execute({ projectId: 18,
+    workSessionId: 6, requestKey: 'new-3', caseKind: 'DRAFT', caseId: 20, assetType: 'UI',
+    forceNew: true, forceNewReason: '短信模板断言与候选的页面交互场景不同',
+    mapping: { schemaVersion: 3, caseNo: 'TC-1', page: '/visit', regressionTier: 'REGRESSION',
+      runtimeData: {}, expectedOutcomes: [], knowledgeRefs: [], steps: [], assertions: [] } }))
+  assert.equal(created.id, 99)
+})
+
 test('local case update uses the exact signed ID and expected version without creating a draft', async () => {
   const { tools, commands } = harness()
   const requests = []
@@ -451,7 +585,7 @@ test('local case update uses the exact signed ID and expected version without cr
     requests.push({ url, options })
     return respond({ localCaseId: -12, versionNo: 2 })
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   await tools.get('aitestwork_get_local_case').execute({ projectId: 18, localCaseId: -12 })
   await tools.get('aitestwork_update_local_case').execute({ projectId: 18, localCaseId: -12,
     expectedVersion: 1, requestKey: 'edit-one', steps: '1. 点击新增' })
@@ -476,7 +610,7 @@ test('candidate case batches are checked by AITestWork before the final design i
       ok: true, status: 200, json: async () => ({ success: true, data: { stageKey: 'CASE_DESIGN' } }) }
     throw new Error(`unexpected URL ${url}`)
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   await assert.rejects(tools.get('aitestwork_save_stage').execute({ projectId: 2, workSessionId: 8,
     stageKey: 'CASE_DESIGN', payloadJson: '{"cases":[{},{}]}' }), /aitestwork_validate_case_batch/)
   const value = await tools.get('aitestwork_validate_case_batch').execute({ projectId: 2, workSessionId: 8,
@@ -506,8 +640,8 @@ test('binding stays outside model tools and case generation only writes a draft'
   }
 
   assert.equal(tools.has('aitestwork_submit_case'), false)
-  assert.equal(commands.get('aitestwork-bind').recordInput, false)
-  const bound = await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  assert.equal(commands.get('aitest-bind').recordInput, false)
+  const bound = await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   assert.equal(bound.kind, 'success')
   assert.equal(bound.text.includes('dsh_user_secret'), false)
   const saved = await tools.get('aitestwork_save_case_draft').execute({ projectId: 2, workSessionId: 8, idempotencyKey: 'one', caseTitle: '标题', moduleName: '/邀请记录/新增', steps: '操作', expectedResult: '结果' })
@@ -521,7 +655,7 @@ test('binding rejects incomplete code before sending it to the server', async ()
   const { commands } = harness()
   let sent = false
   globalThis.fetch = async () => { sent = true; throw new Error('unexpected request') }
-  const result = await commands.get('aitestwork-bind').handler({ rawInput: 'https://hub.example SHORT' })
+  const result = await commands.get('aitest-bind').handler({ rawInput: 'https://hub.example SHORT' })
   assert.equal(result.kind, 'error')
   assert.match(result.text, /^失败：/)
   assert.match(result.text, /12 位/)
@@ -539,12 +673,12 @@ test('project creation uses the bound human credential and returns its ID', asyn
       data: { id: 16, projectName: '访客模块' } }) }
     throw new Error(`unexpected URL ${url}`)
   }
-  const unbound = await commands.get('aitestwork-project-create').handler({ rawInput: '访客模块' })
+  const unbound = await commands.get('aitest-project-create').handler({ rawInput: '访客模块' })
   assert.equal(unbound.kind, 'error')
   assert.match(unbound.text, /^失败：/)
-  const bound = await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  const bound = await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   assert.match(bound.text, /^成功：/)
-  const created = await commands.get('aitestwork-project-create').handler({ rawInput: '访客模块 | 新版回归测试' })
+  const created = await commands.get('aitest-project-create').handler({ rawInput: '访客模块 | 新版回归测试' })
   assert.equal(created.kind, 'success')
   assert.match(created.text, /^成功：/)
   assert.match(created.text, /项目 ID：16/)
@@ -564,7 +698,7 @@ test('natural-language project tool uses the bound user and telemetry records ou
     if (url.endsWith('/api/aitestwork/dsh/tools/telemetry')) return { ok: true, status: 200, json: async () => ({ success: true }) }
     throw new Error(`unexpected URL ${url}`)
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   const result = await tools.get('aitestwork_create_project').execute({ projectName: '访客模块', description: '' })
   assert.match(result, /"id":16/)
   const projectCall = sent.find(call => call.url.endsWith('/api/aitestwork/dsh/user/projects'))
@@ -590,7 +724,7 @@ test('telemetry distinguishes tool failure and cancellation', async () => {
     }
     throw new Error(`unexpected URL ${url}`)
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
+  await commands.get('aitest-bind').handler({ rawInput: `https://hub.example ${validBindCode}` })
   const wrapper = events.get('tools/execute')
   const failed = await wrapper({ name: 'aitestwork_get_project_context', callId: 'failed-1', signal: new AbortController().signal },
     async () => ({ isError: true, error: { message: 'request failed', info: { code: 'HTTP_ERROR' } }, content: [] }))
@@ -610,7 +744,7 @@ test('binding accepts a pasted code with separators', async () => {
     return { ok: true, status: 200, json: async () => ({ success: true,
       data: { userToken: 'user_secret', agentToken: 'agent_secret', userId: 9, connectionId: 3 } }) }
   }
-  const result = await commands.get('aitestwork-bind').handler({ rawInput: 'https://hub.example abcd-efgh-jklm' })
+  const result = await commands.get('aitest-bind').handler({ rawInput: 'https://hub.example abcd-efgh-jklm' })
   assert.equal(result.kind, 'success')
 })
 
@@ -621,7 +755,7 @@ test('binding accepts explicit LAN HTTP and explains missing scheme and old back
   const { commands } = harness()
   globalThis.fetch = async () => ({ ok: false, status: 401,
     json: async () => ({ success: false, message: '登录已失效，请重新登录' }) })
-  const result = await commands.get('aitestwork-bind').handler({ rawInput: 'https://hub.example ABCDEFGHJKLM' })
+  const result = await commands.get('aitest-bind').handler({ rawInput: 'https://hub.example ABCDEFGHJKLM' })
   assert.equal(result.kind, 'error')
   assert.match(result.text, /HTTP 401/)
   assert.match(result.text, /DSH 接口/)
@@ -634,7 +768,7 @@ test('HTTP binding succeeds with a clear credential transport notice', async () 
     return { ok: true, status: 200, json: async () => ({ success: true,
       data: { userToken: 'user_secret', agentToken: 'agent_secret', userId: 9, connectionId: 3 } }) }
   }
-  const result = await commands.get('aitestwork-bind').handler({ rawInput: 'http://192.0.2.10:5174 ABCDEFGHJKLM' })
+  const result = await commands.get('aitest-bind').handler({ rawInput: 'http://192.0.2.10:5174 ABCDEFGHJKLM' })
   assert.equal(result.kind, 'success')
   assert.match(result.text, /HTTP/)
   assert.equal(result.text.includes('user_secret'), false)
@@ -649,7 +783,7 @@ test('historical case tool passes encoded search and cursor with agent authority
       data: { userToken: 'user_secret', agentToken: 'agent_secret', userId: 9, connectionId: 3 } }) }
     return { ok: true, status: 200, json: async () => ({ success: true, data: [{ id: 17 }] }) }
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: 'https://hub.example ABCDEFGHJKLM' })
+  await commands.get('aitest-bind').handler({ rawInput: 'https://hub.example ABCDEFGHJKLM' })
   const result = await tools.get('aitestwork_get_test_cases').execute({ projectId: 2,
     query: '访客 审批', beforeId: 50, limit: 10 })
   assert.equal(result, '[{"id":17}]')
@@ -670,10 +804,10 @@ test('status reports the configured service address without exposing credentials
       json: async () => ({ success: true, data: [{ id: 1 }, { id: 2 }] }) }
     throw new Error(`unexpected URL ${url}`)
   }
-  const unbound = await commands.get('aitestwork-status').handler()
+  const unbound = await commands.get('aitest-status').handler()
   assert.equal(unbound.kind, 'error')
-  await commands.get('aitestwork-bind').handler({ rawInput: 'https://hub.example ABCDEFGHJKLM' })
-  const status = await commands.get('aitestwork-status').handler()
+  await commands.get('aitest-bind').handler({ rawInput: 'https://hub.example ABCDEFGHJKLM' })
+  const status = await commands.get('aitest-status').handler()
   assert.equal(status.kind, 'success')
   assert.match(status.text, /https:\/\/hub\.example/)
   assert.match(status.text, /2 个/)
@@ -697,15 +831,15 @@ test('agent can only propose a style while acceptance requires human preview', a
       json: async () => ({ success: true, data: { styleText: '步骤简洁' } }) }
     throw new Error(`unexpected URL ${url}`)
   }
-  await commands.get('aitestwork-bind').handler({ rawInput: 'https://hub.example ABCDEFGHJKLM' })
+  await commands.get('aitest-bind').handler({ rawInput: 'https://hub.example ABCDEFGHJKLM' })
   assert.equal(tools.has('aitestwork_accept_style'), false)
   const proposed = await tools.get('aitestwork_propose_style').execute({ projectId: 2,
     styleText: '步骤简洁', reason: '多次修订', sourceDraftId: 42 })
   assert.match(proposed, /PENDING/)
   assert.equal(calls.at(-1).options.headers.Authorization, 'Bearer agent_secret')
-  assert.equal((await commands.get('aitestwork-style-accept').handler({ rawInput: '2 12' })).kind, 'error')
-  assert.equal((await commands.get('aitestwork-style-candidates').handler({ rawInput: '2' })).kind, 'success')
-  assert.equal((await commands.get('aitestwork-style-accept').handler({ rawInput: '2 12' })).kind, 'success')
+  assert.equal((await commands.get('aitest-style-accept').handler({ rawInput: '2 12' })).kind, 'error')
+  assert.equal((await commands.get('aitest-style-candidates').handler({ rawInput: '2' })).kind, 'success')
+  assert.equal((await commands.get('aitest-style-accept').handler({ rawInput: '2 12' })).kind, 'success')
   assert.equal(calls.at(-1).options.headers.Authorization, 'Bearer user_secret')
   assert.deepEqual(JSON.parse(calls.at(-1).options.body), { reviewedHash: 'reviewed-hash' })
 })
@@ -721,11 +855,11 @@ test('human submission needs a preview and sends the reviewed content fingerprin
     throw new Error(`unexpected URL ${url}`)
   }
 
-  await commands.get('aitestwork-bind').handler({ rawInput: 'https://hub.example ABCDEFGHJKLM' })
-  const premature = await commands.get('aitestwork-submit').handler({ rawInput: '2 42 标题' })
+  await commands.get('aitest-bind').handler({ rawInput: 'https://hub.example ABCDEFGHJKLM' })
+  const premature = await commands.get('aitest-submit').handler({ rawInput: '2 42 标题' })
   assert.equal(premature.kind, 'error')
-  await commands.get('aitestwork-draft').handler({ rawInput: '2 42' })
-  const result = await commands.get('aitestwork-submit').handler({ rawInput: '2 42 标题' })
+  await commands.get('aitest-draft').handler({ rawInput: '2 42' })
+  const result = await commands.get('aitest-submit').handler({ rawInput: '2 42 标题' })
   assert.equal(result.kind, 'success')
   assert.deepEqual(JSON.parse(calls[2].options.body), { reviewedTitle: '标题', reviewedFingerprint: 'abc123' })
   assert.equal(calls[2].options.headers.Authorization, 'Bearer dsh_user_secret')
@@ -755,7 +889,7 @@ test('stage confirmation uses the backend user connection credential after previ
     throw new Error(`unexpected URL ${url}`)
   }
 
-  await commands.get('aitestwork-bind').handler({ rawInput: 'https://hub.example ABCDEFGHJKLM' })
+  await commands.get('aitest-bind').handler({ rawInput: 'https://hub.example ABCDEFGHJKLM' })
   const requirementText = '访客审批'.repeat(110)
   const prepared = await tools.get('aitestwork_prepare_case_design').execute({ projectId: 2, requirementText, tomMode: 'DIRECT' })
   assert.equal(JSON.parse(prepared).ready, true)
@@ -773,23 +907,12 @@ test('stage confirmation uses the backend user connection credential after previ
   assert.equal(JSON.parse(wiki).matchedCount, 2)
   const started = await tools.get('aitestwork_start_work').execute({ projectId: 2, requirementText, tomMode: 'DIRECT' })
   assert.equal(started, '{"id":8}')
-  const premature = await commands.get('aitestwork-confirm-stage').handler({ rawInput: '2 8 TEST_POINTS' })
+  const premature = await commands.get('aitest-confirm-stage').handler({ rawInput: '2 8 TEST_POINTS' })
   assert.equal(premature.kind, 'error')
-  const preview = await commands.get('aitestwork-stage').handler({ rawInput: '2 8 TEST_POINTS' })
+  const preview = await commands.get('aitest-stage').handler({ rawInput: '2 8 TEST_POINTS' })
   assert.equal(preview.kind, 'success')
-  const confirmed = await commands.get('aitestwork-confirm-stage').handler({ rawInput: '2 8 TEST_POINTS' })
+  const confirmed = await commands.get('aitest-confirm-stage').handler({ rawInput: '2 8 TEST_POINTS' })
   assert.equal(confirmed.kind, 'success')
   assert.equal(calls.at(-1).options.headers.Authorization, 'Bearer dsh_user_secret')
   assert.deepEqual(JSON.parse(calls.at(-1).options.body), { reviewedHash: 'stage_hash' })
-})
-
-test('local log tools register without binding and refuse reads before dedicated connection', async () => {
-  const { tools, promptSections } = harness()
-  for (const suffix of ['connect', 'instances', 'checkpoint', 'assert_contains', 'disconnect']) {
-    assert.ok(tools.has(`aitestwork_local_log_${suffix}`))
-  }
-  assert.ok(tools.get('aitestwork_local_log_connect').parameters.required.includes('platformUrl'))
-  assert.equal(tools.get('aitestwork_local_log_connect').parameters.properties.targetUrl, undefined)
-  await assert.rejects(tools.get('aitestwork_local_log_instances').execute({}), /CONNECT_FIRST/)
-  assert.match(promptSections.get('aitestwork:admin-log-assertions').text, /单独aitestwork_local_log_\*仍仅本地保存/)
 })

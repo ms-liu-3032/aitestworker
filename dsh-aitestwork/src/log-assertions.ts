@@ -3,14 +3,14 @@ import type { AdminLogRuntime } from './admin-logs.js'
 
 export type LogRule = { id: string; stepIndex: number; serviceName?: string;
   purpose: 'REQUEST_ASSOCIATION' | 'BUSINESS_EVENT'; expected: string; timeoutMs?: number;
-  required?: boolean; correlation?: { target: 'JSON' | 'HEADER'; path: string } }
+  required?: boolean; expectedRef?: string; correlation?: { target: 'JSON' | 'HEADER'; path: string } }
 export type LogMapping = { steps: { type?: string; path?: string; waitForResponse?: { path: string } }[]; logAssertions?: LogRule[] }
 export type Observation = { body?: unknown; headers: Record<string, string> }
 type Source = { instanceId: string; serviceName: string; status: string; logfileAvailable: boolean }
 type Proof = { instanceId: string; result: string; reason: string; startedAt: string; completedAt: string;
-  checkedBytes: number; matchedLineSha256: string | null }
+  checkedBytes: number; matchedLineSha256: string | null; completeScan?: boolean; scanRange?: unknown }
 export type LogEvidence = { ruleId: string; stepIndex: number; purpose: LogRule['purpose']; expected: string;
-  serviceName?: string; result: string; reason: string; correlationSha256?: string; instances: Proof[] }
+  expectedRef?: string; serviceName?: string; result: string; reason: string; correlationSha256?: string; instances: Proof[] }
 
 export function validateLogMapping(mapping: LogMapping) {
   const rules = mapping.logAssertions
@@ -18,11 +18,12 @@ export function validateLogMapping(mapping: LogMapping) {
   if (!Array.isArray(rules) || rules.length > 10) throw new Error('INVALID_LOG_RULES')
   const ids = new Set<string>()
   for (const rule of rules) {
-    if (!rule || Object.keys(rule).some(key => !['id', 'stepIndex', 'serviceName', 'purpose', 'expected', 'timeoutMs', 'required', 'correlation'].includes(key))
+    if (!rule || Object.keys(rule).some(key => !['id', 'stepIndex', 'serviceName', 'purpose', 'expected', 'timeoutMs', 'required', 'expectedRef', 'correlation'].includes(key))
       || typeof rule.id !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(rule.id) || ids.has(rule.id)
       || !Number.isInteger(rule.stepIndex) || rule.stepIndex < 0 || rule.stepIndex >= mapping.steps.length
       || !['REQUEST_ASSOCIATION', 'BUSINESS_EVENT'].includes(rule.purpose)
       || (rule.required !== undefined && typeof rule.required !== 'boolean')
+      || (rule.expectedRef !== undefined && (typeof rule.expectedRef !== 'string' || !/^[A-Za-z][A-Za-z0-9._:-]{0,63}$/.test(rule.expectedRef)))
       || typeof rule.expected !== 'string' || !rule.expected.trim() || rule.expected.length > 512 || /[\r\n]/.test(rule.expected)
       || (rule.serviceName !== undefined && (typeof rule.serviceName !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(rule.serviceName)))
       || (rule.timeoutMs !== undefined && (!Number.isInteger(rule.timeoutMs) || rule.timeoutMs < 0 || rule.timeoutMs > 60_000))) throw new Error('INVALID_LOG_RULE')
@@ -68,11 +69,21 @@ export function responseCorrelation(observation: Observation, rule: LogRule): st
   return values[0]
 }
 
+export function resolveLogExpected(template: string, params: Record<string, string>): string {
+  const rendered = template.replace(/\$\{([A-Za-z][A-Za-z0-9_]*)\}/g, (_whole, key: string) => {
+    if (typeof params[key] !== 'string') throw new Error(`缺少日志断言运行参数：${key}`)
+    return params[key]
+  })
+  if (rendered.includes('${')) throw new Error('日志断言运行参数格式无效')
+  return rendered
+}
+
 /** One run owns its checkpoints; never establish a replacement baseline after the business action. */
 export class LogAssertionRun {
   readonly evidence: LogEvidence[] = []
   private prepared = new Map<string, { rule: LogRule; sources: Awaited<ReturnType<AdminLogRuntime['checkpoint']>>[]; serviceName: string }>()
-  constructor(private readonly runtime: AdminLogRuntime | undefined, private readonly mapping: LogMapping) { validateLogMapping(mapping) }
+  constructor(private readonly runtime: AdminLogRuntime | undefined, private readonly mapping: LogMapping,
+    private readonly params: Record<string, string> = {}) { validateLogMapping(mapping) }
   async beforeStep(stepIndex: number) {
     const rules = (this.mapping.logAssertions || []).filter(rule => rule.stepIndex === stepIndex)
     if (!rules.length) return
@@ -103,23 +114,26 @@ export class LogAssertionRun {
         const current = selectLogSources(await this.runtime.instances(), '', prepared.serviceName)
         if (current.map(item => item.instanceId).sort().join(',') !== prepared.sources.map(item => item.instanceId).sort().join(',')) throw new Error('LOG_INSTANCE_SET_CHANGED')
         const correlation = responseCorrelation(observation, rule)
+        const expected = resolveLogExpected(rule.expected, this.params)
         const proofs = await Promise.all(prepared.sources.map(source =>
-          this.runtime!.assertContains(source.checkpointId, correlation, rule.expected, rule.timeoutMs ?? 15_000)))
+          this.runtime!.assertContains(source.checkpointId, correlation, expected, rule.timeoutMs ?? 15_000)))
         const passed = proofs.some(proof => proof.result === 'PASS')
         const result = passed ? 'PASS' : proofs.some(proof => proof.result !== 'FAIL') ? 'INCONCLUSIVE' : 'FAIL'
-        this.evidence.push({ ruleId: rule.id, stepIndex, purpose: rule.purpose, expected: rule.expected,
+        this.evidence.push({ ruleId: rule.id, stepIndex, purpose: rule.purpose, expected, expectedRef: rule.expectedRef,
           serviceName: prepared.serviceName, result, reason: passed ? 'CORRELATED_NEW_LOG_MATCH' : result === 'FAIL'
-            ? 'EXPECTED_EVENT_NOT_OBSERVED_WITHIN_WINDOW' : 'LOG_READ_INCOMPLETE',
+            ? 'EXPECTED_EVENT_NOT_OBSERVED_AFTER_COMPLETE_SCAN' : 'LOG_READ_INCOMPLETE',
           correlationSha256: createHash('sha256').update(correlation).digest('hex'),
-          instances: proofs.map(({ instanceId, result, reason, startedAt, completedAt, checkedBytes, matchedLineSha256 }) =>
-            ({ instanceId, result, reason, startedAt, completedAt, checkedBytes, matchedLineSha256 })) })
+          instances: proofs.map(({ instanceId, result, reason, startedAt, completedAt, checkedBytes,
+            matchedLineSha256, completeScan, scanRange }) =>
+            ({ instanceId, result, reason, startedAt, completedAt, checkedBytes, matchedLineSha256,
+              completeScan, scanRange })) })
       } catch (error) {
         this.record(rule, 'INCONCLUSIVE', error instanceof Error && /^[A-Z0-9_]{1,100}$/.test(error.message) ? error.message : 'LOG_READ_FAILED')
       } finally { this.discardRule(rule.id) }
     }
   }
   private record(rule: LogRule, result: string, reason: string) {
-    this.evidence.push({ ruleId: rule.id, stepIndex: rule.stepIndex, purpose: rule.purpose,
+    this.evidence.push({ ruleId: rule.id, stepIndex: rule.stepIndex, purpose: rule.purpose, expectedRef: rule.expectedRef,
       expected: rule.expected, result, reason, instances: [] })
   }
   private discardRule(id: string) {

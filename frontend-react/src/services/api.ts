@@ -871,7 +871,7 @@ export function batchRejectCandidates(items: { type: string; id: number }[], rea
 }
 
 export type AutomationAsset = {
-  id: number; projectId: number; caseKind: string; caseId: number; caseNo: string; assetType: 'UI' | 'API';
+  id: number; projectId: number; caseKind: string; caseId: number; caseNo: string; caseTitle?: string | null; assetType: 'UI' | 'API';
   status: string; currentVersion: number; latestVersion: number; healCount: number;
   blockedReason?: string | null; createdBy: number;
   sourceCaseVersion: number; caseVersion: number; caseStale: boolean; caseMissing: boolean;

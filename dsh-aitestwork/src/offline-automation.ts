@@ -21,14 +21,17 @@ export class OfflineAutomation {
   async run(mapping: Mapping, targetUrl: string, params: Record<string, string> = {},
             headless = false, caseTitle?: string,
             asset?: { projectId: number; assetId: number; versionNo: number },
-            allowUnrelatedParams = false): Promise<Record<string, unknown>> {
+            allowUnrelatedParams = false, signal?: AbortSignal): Promise<Record<string, unknown>> {
     if (this.active) throw new Error('已有本地 UI 自动化正在执行，请等待结束')
+    if (signal?.aborted) throw signal.reason || new Error('自动化执行已取消')
     checkUiRuntimeParams(mapping, params, { allowUnrelated: allowUnrelatedParams })
     if (Object.values(params).some(value => typeof value !== 'string')) throw new Error('运行时测试数据必须是字符串')
     const pageUrl = resolveTargetPage(targetUrl, mapping.page)
     const browser = this.providedManager ? null : resolveBrowser(DEFAULT_CONFIG, process.platform)
     if (!this.providedManager && !browser) throw new Error('找不到 Chrome 或 Playwright Chromium；请先安装浏览器')
     const manager = this.providedManager || new CaptureManager(browser, process.platform, this.root)
+    const abort = () => { void manager.shutdown() }
+    signal?.addEventListener('abort', abort, { once: true })
     const sessionId = Date.now() * 1000 + randomInt(1000)
     const startedAt = Date.now()
     this.active = true
@@ -43,6 +46,7 @@ export class OfflineAutomation {
     } catch (error) {
       execution = { result: 'ENVIRONMENT_FAILURE', failureReason: error instanceof Error ? error.message : String(error) }
     } finally {
+      signal?.removeEventListener('abort', abort)
       try { evidence = await manager.stop(sessionId) }
       catch (error) { captureError = error instanceof Error ? error.message : String(error) }
       await manager.shutdown().catch(() => {
@@ -61,6 +65,7 @@ export class OfflineAutomation {
         failureStepIndex: execution.failureStepIndex, failureReason: execution.failureReason,
         executionState: execution.executionState, completedStepCount: execution.completedStepCount,
         storageStatus: status, startedAt, logEvidence: execution.logEvidence,
+        expectedOutcomes: mapping.expectedOutcomes, assertionResults: execution.assertionResults,
       })
     } catch (error) { reportError = error instanceof Error ? error.message : String(error) }
     const summary = { id: randomUUID(), mode: 'LOCAL_ONLY', status, sessionId, caseNo: mapping.caseNo,
@@ -69,6 +74,8 @@ export class OfflineAutomation {
       failureStepIndex: execution.failureStepIndex,
       executionState: execution.executionState, completedStepCount: execution.completedStepCount,
       coverageProof: coverageProof(mapping),
+      expectedOutcomes: mapping.expectedOutcomes, assertionResults: execution.assertionResults,
+      healedLocators: execution.healedLocators,
       logEvidence: execution.logEvidence, failureReason: execution.failureReason, failureContext: execution.failureContext,
       reportPath, reportError, captureError, windowCloseError,
       browserWindowClosed: !windowCloseError,

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { checkUiRuntimeParams, executeAutomationAsset, runUiMapping } from '../dist/automation.js'
+import { checkUiRuntimeParams, executeAutomationAsset, normalizeTableRowSelector, runUiMapping } from '../dist/automation.js'
 
 const binding = { serverUrl: 'https://hub.example', agentToken: 'agent', userToken: 'user', userId: 9, connectionId: 3 }
 const mapping = { caseNo: 'TC-001', page: '/visit/newInvitation', steps: [
@@ -19,11 +19,53 @@ test('runtime data contract rejects aliases and overlong display data before bro
   assert.doesNotThrow(() => checkUiRuntimeParams(contract, { visitorCompany: '短名称' }))
 })
 
+test('prefix and regex text locators support truncated table text', async () => {
+  const patterns = []
+  const target = { waitFor: async () => {}, count: async () => 1, click: async () => {},
+    innerText: async () => '短信单流程SMS1...' }
+  const page = { goto: async () => ({ status: () => 200 }),
+    getByText(value) { patterns.push(value); return target },
+    url: () => 'https://target.example/list', locator: () => ({ innerText: async () => '' }) }
+  const result = await runUiMapping(page, { caseNo: 'TC-PREFIX', page: '/list',
+    steps: [{ type: 'click', locator: { by: 'textPrefix', value: '短信单流程SMS1' } }],
+    assertions: [{ by: 'textRegex', value: '^短信单流程SMS1' }] }, new URL('https://target.example/list'))
+  assert.equal(result.result, 'PASS')
+  assert.equal(patterns.every(value => value instanceof RegExp), true)
+})
+
+test('Ant Design row locators exclude measurement, hidden and fixed-column clone rows', () => {
+  const selector = normalizeTableRowSelector('.ant-table-tbody > tr:visible')
+  assert.match(selector, /ant-table-measure-row/)
+  assert.match(selector, /ant-table-row-hidden/)
+  assert.match(selector, /aria-hidden/)
+  assert.match(selector, /ant-table-fixed-left/)
+  assert.equal(normalizeTableRowSelector('button:visible'), 'button:visible')
+  assert.equal(normalizeTableRowSelector(selector), selector)
+})
+
+test('UI execution returns per-expectation attribution without relying on logs', async () => {
+  const target = { waitFor: async () => {}, count: async () => 1, click: async () => {},
+    innerText: async () => '保存成功' }
+  const page = { goto: async () => ({ status: () => 200 }), getByText: () => target,
+    url: () => 'https://target.example/items', locator: () => ({ innerText: async () => '' }) }
+  const result = await runUiMapping(page, { caseNo: 'TC-ATTR', page: '/items',
+    expectedOutcomes: [{ id: 'e1', title: '保存后反馈成功' }],
+    steps: [{ type: 'click', locator: { by: 'text', value: '保存' } }],
+    assertions: [{ by: 'text', value: '保存成功', expected: '保存成功', expectedRef: 'e1', stepIndex: 0 }] },
+  new URL('https://target.example/items'))
+  assert.equal(result.result, 'PASS')
+  assert.deepEqual(result.assertionResults, [{ assertionIndex: 0, expectedRef: 'e1', stepIndex: 0, result: 'PASS' }])
+})
+
 function environment({ failClick = false, failUpload = false, reviewStatus = 'APPROVED',
-  assetStatus = 'VERIFIED', currentVersion = 1, latestVersion = 1, versionStatus = 'VERIFIED', caseMissing = false } = {}) {
+  assetStatus = 'VERIFIED', currentVersion = 1, latestVersion = 1, versionStatus = 'VERIFIED', caseMissing = false,
+  locatorCount = 1, visibleCount = 1 } = {}) {
   const calls = []
   const reportInputs = []
-  const target = { async waitFor() {}, async count() { return 1 }, async click() {
+  const target = { async waitFor() {}, async count() { return locatorCount },
+    nth(index) { return { isVisible: async () => index < visibleCount } },
+    async allTextContents() { return Array.from({ length: locatorCount }, (_, index) => `候选按钮 ${index + 1}`) },
+    async click() {
     calls.push('click')
     if (failClick) throw new Error(typeof failClick === 'string' ? failClick : 'Timeout waiting for locator')
   } }
@@ -86,6 +128,7 @@ test('verified mapping runs from stored steps and records evidence-backed result
   globalThis.fetch = fetchMock
   try {
     const result = await executeAutomationAsset(binding, capture, 18, 5, 'https://target.example')
+    assert.equal(result.mode, 'AITESTWORK')
     assert.equal(result.status, 'RECORDED')
     assert.equal(result.result, 'PASS')
     assert.equal(result.reportPath, '/tmp/report-71.html')
@@ -142,6 +185,20 @@ test('locator failure is eligible for heal; failed evidence upload leaves run pe
     assert.equal(result.result, 'LOCATOR_FAILURE')
     assert.equal(result.runPayload.evidenceSessionId, 71)
     assert.equal(calls.some(call => call.endsWith('/runs')), false)
+  } finally { globalThis.fetch = previous }
+})
+
+test('strict and invisible locator failures explain counts and the next selector action', async () => {
+  const previous = globalThis.fetch
+  try {
+    let env = environment({ failClick: 'strict mode violation: resolved to 2 elements', locatorCount: 2, visibleCount: 2 })
+    globalThis.fetch = env.fetchMock
+    let result = await executeAutomationAsset(binding, env.capture, 18, 5, 'https://target.example')
+    assert.match(result.failureReason, /2 个匹配.*within.*nth/)
+    env = environment({ failClick: 'Timeout waiting for locator', locatorCount: 3, visibleCount: 0 })
+    globalThis.fetch = env.fetchMock
+    result = await executeAutomationAsset(binding, env.capture, 18, 5, 'https://target.example')
+    assert.match(result.failureReason, /3 个匹配但全部不可见/)
   } finally { globalThis.fetch = previous }
 })
 

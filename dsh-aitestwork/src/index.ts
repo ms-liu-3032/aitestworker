@@ -38,7 +38,7 @@ function bindingPrincipal(binding: Binding): string {
 
 function renderAutomationResult(value: string): Array<{ type: 'text'; text: string }> {
   try {
-    const run = JSON.parse(value) as { result?: string; status?: string; reportPath?: string; reportViewerPath?: string;
+    const run = JSON.parse(value) as { result?: string; status?: string; reportPath?: string;
       reportError?: string; windowCloseError?: string; browserWindowClosed?: boolean;
       workflowId?: string; workflowResult?: string; coverageTaskId?: string; reason?: string }
     const result = run.result === 'PASS' ? '单条用例通过；整轮规则覆盖须查看任务判定' : run.result ? `未通过（${run.result}）` : '未执行'
@@ -47,8 +47,7 @@ function renderAutomationResult(value: string): Array<{ type: 'text'; text: stri
       : run.status === 'RECORDED' ? '已回写 AITestWork'
       : run.status === 'EVIDENCE_PENDING' ? '证据待上传，运行尚未入库'
         : run.status === 'RUN_WRITE_PENDING' ? '证据已上传，运行结果待回写' : '状态待确认'
-    const viewer = run.reportViewerPath ? `\n报告列表：${run.reportViewerPath}` : ''
-    const report = run.reportPath ? `本地测试报告：${run.reportPath}${viewer}`
+    const report = run.reportPath ? `本地测试报告：${run.reportPath}`
       : run.reportError ? `本地测试报告生成失败：${run.reportError}` : '本次没有生成本地测试报告'
     const window = run.browserWindowClosed === undefined ? '' : run.browserWindowClosed
       ? '浏览器窗口回收：已完成\n' : `浏览器窗口回收：失败（${run.windowCloseError || '原因待查'}）\n`
@@ -82,12 +81,12 @@ export function apply(ctx: Context) {
   ctx.systemPrompt.section({
     name: 'aitestwork:complete-batch-automation',
     order: 91,
-    text: '全量优先用 aitestwork_run_project_automation 跑完；指定范围用 aitestwork_begin_automation_suite 锁定 ID 并按 executionPlan 执行（API 可用 DSH workflow 并发，UI 串行）。不得一组即停；finalize 后续做 missingAssetIds，分页收口至 COMPLETE。',
+    text: '全量用 aitestwork_run_project_automation 立即取得 suiteId；指定清单用 aitestwork_begin_automation_suite。UI 串行、API 有界并发。中断先查原 suite/workflow；心跳过期先 recover，核对无副作用后才用一次性令牌解锁，禁止整批重跑。',
   })
   ctx.systemPrompt.section({
     name: 'aitestwork:reuse-before-ui-automation',
     order: 92,
-    text: 'AITestWork UI/API 自动化按召回、规则、分支、执行、证据、报告、结论流程运行；先用 aitestwork_begin_automation_workflow，执行入口也会自动建立。仅流程 PASS 可称整轮完成。',
+    text: 'AITestWork UI/API 自动化按召回、规则、分支、执行、证据、报告、结论流程运行；先用 aitestwork_begin_automation_workflow，执行入口也会自动建立。${参数}替换和参数契约由执行器在同一次运行中确定性校验，禁止另跑“能力诊断”。仅流程 PASS 可称整轮完成。',
   })
   const skillFile = new URL('../skills/aitestwork/SKILL.md', import.meta.url)
   const skillText = readFileSync(skillFile, 'utf8')
@@ -104,9 +103,70 @@ export function apply(ctx: Context) {
   const offlineAutomation = new OfflineAutomation(undefined, undefined, adminLogs)
   const automationFlows = new AutomationWorkflowStore()
   const automationSuites = new AutomationSuiteStore(automationFlows)
+  const suiteBackgroundRuns = new Map<string, Promise<void>>()
+  async function preflightTarget(targetUrl: string) {
+    const target = new URL(targetUrl)
+    if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password)
+      throw new Error('目标站点必须是无账号密码的 HTTP/HTTPS 地址')
+    try {
+      const response = await fetch(target.origin, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(10_000) })
+      if (response.status >= 500) throw new Error(`HTTP ${response.status}`)
+      return { targetOrigin: target.origin, reachable: true, status: response.status,
+        authenticationRequired: response.status === 401 || response.status === 403 }
+    } catch (error) {
+      throw new Error(`执行前环境检查失败：目标站点不可达（${error instanceof Error ? error.message : String(error)}）`)
+    }
+  }
+  async function withApprovedLocatorMap(binding: Binding, projectId: number, input: Mapping): Promise<Mapping> {
+    const mapping = structuredClone(input)
+    const packs = await callApi<{ body?: string }[]>(binding,
+      `${projectPath(projectId)}/asset-proposals/locators?${new URLSearchParams({ query: '' })}`).catch(() => [])
+    const locators = packs.flatMap(pack => {
+      try {
+        const parsed = JSON.parse(pack.body || '{}') as { locators?: Record<string, unknown>[] }
+        return Array.isArray(parsed.locators) ? parsed.locators : []
+      } catch { return [] }
+    })
+    const convert = (item: Record<string, unknown>) => {
+      const strategy = String(item.strategy || '').toUpperCase()
+      const selector = String(item.selector || '')
+      if (!selector) return undefined
+      if (strategy === 'TEST_ID') return { by: 'testId', value: selector }
+      if (strategy === 'ROLE') return { by: 'role', value: selector }
+      if (strategy === 'LABEL') return { by: 'label', value: selector }
+      if (strategy === 'PLACEHOLDER') return { by: 'placeholder', value: selector }
+      if (strategy === 'TEXT') return { by: 'text', value: selector }
+      if (strategy === 'CSS') return { by: 'css', value: selector }
+      return undefined
+    }
+    const enrich = (spec: any) => {
+      if (!spec?.semanticKey) return
+      const matched = locators.filter(item => String(item.page || '') === mapping.page
+        && String(item.control || '') === spec.semanticKey)
+      const global = matched.filter(item => !String(item.locale || '').trim())
+      const fallbacks = global.map(convert).filter(Boolean)
+      const aliases = global.filter(item => String(item.strategy || '').toUpperCase() === 'TEXT')
+        .map(item => String(item.selector || '')).filter(Boolean)
+      if (fallbacks.length) spec.fallback = [...(spec.fallback || []), ...fallbacks]
+        .filter((item, index, all) => all.findIndex(other => JSON.stringify(other) === JSON.stringify(item)) === index)
+        .slice(0, 4)
+      if (aliases.length) spec.aliases = [...new Set([...(spec.aliases || []), ...aliases])]
+      for (const item of matched.filter(item => String(item.locale || '').trim())) {
+        const candidate = convert(item)
+        if (!candidate) continue
+        const locale = String(item.locale).trim().replace('_', '-').toLowerCase()
+        spec.localizedFallbacks ||= {}
+        spec.localizedFallbacks[locale] = [...(spec.localizedFallbacks[locale] || []), candidate]
+      }
+    }
+    for (const step of mapping.steps) enrich(step.locator)
+    for (const assertion of [...(mapping.preconditions || []), ...mapping.assertions]) enrich(assertion.locator || assertion)
+    return mapping
+  }
   async function runAITestWorkUiLocal(binding: Binding, projectId: number, assetId: number,
     targetUrl: string, params: Record<string, string>, versionNo?: number,
-    headless = false, caseTitle?: string, allowUnrelatedParams = false): Promise<Execution> {
+    headless = false, caseTitle?: string, allowUnrelatedParams = false, workSessionId?: number,
+    signal?: AbortSignal): Promise<Execution> {
     const base = `${projectPath(projectId)}/automation-assets/${assetId}`
     const asset = await callApi<{ assetType: string; status: string; reviewStatus: string;
       caseMissing?: boolean; caseStale?: boolean; currentVersion: number; latestVersion: number }>(binding, base)
@@ -120,9 +180,26 @@ export function apply(ctx: Context) {
       throw new Error('日常复跑须先验证并审核；首次验证请指定 versionNo')
     const version = await callApi<{ status: string; mapping: Mapping }>(binding, `${base}/versions/${selected}`)
     if (version.status === 'REJECTED') throw new Error('映射版本已被拒绝')
-    checkUiRuntimeParams(version.mapping, params, { allowUnrelated: allowUnrelatedParams })
-    return await offlineAutomation.run(version.mapping, targetUrl, params, headless, caseTitle,
-      { projectId, assetId, versionNo: selected }, allowUnrelatedParams) as Execution
+    const executableMapping = await withApprovedLocatorMap(binding, projectId, version.mapping)
+    checkUiRuntimeParams(executableMapping, params, { allowUnrelated: allowUnrelatedParams })
+    const run = await offlineAutomation.run(executableMapping, targetUrl, params, headless, caseTitle,
+      { projectId, assetId, versionNo: selected }, allowUnrelatedParams, signal) as Execution & {
+        healedLocators?: { stepIndex: number; source: string; locator: Record<string, unknown>; evidence: string; locale?: string }[];
+        locatorProposal?: unknown }
+    run.mode = 'AITESTWORK'
+    run.evidenceMode = 'LOCAL_ONLY'
+    if (run.healedLocators?.length && Number.isSafeInteger(workSessionId) && workSessionId! > 0) {
+      run.locatorProposal = await callApi(binding, `${projectPath(projectId)}/asset-proposals/locators`, 'POST', {
+        workSessionId, name: `自愈定位候选-资产${assetId}-v${selected}`,
+        locators: run.healedLocators.map(item => ({ page: version.mapping.page,
+          control: item.locator.semanticKey || `step-${item.stepIndex + 1}`,
+          strategy: String(item.locator.by || 'CSS').toUpperCase(), selector: item.locator.value,
+          locale: item.locale && item.locale !== 'und' ? item.locale : undefined,
+          evidence: `${item.source}:${item.evidence}`.slice(0, 2000) })),
+      })
+    } else if (run.healedLocators?.length) run.locatorProposal = {
+      status: 'WORK_SESSION_REQUIRED', message: '自愈已继续执行；提供 workSessionId 后可自动提交项目 locator map 待审。' }
+    return run
   }
   async function assetScenario(projectId: number, assetId: number) {
     const binding = await currentBinding(ctx)
@@ -144,7 +221,8 @@ export function apply(ctx: Context) {
       scenario: await assetScenario(projectId, assetId) })
   }
   async function runWithAutomationFlow(projectId: number, assetId: number, targetUrl: string,
-    kind: 'UI' | 'API', workflowId: string | undefined, execute: (binding: Binding, caseTitle: string) => Promise<Execution>) {
+    kind: 'UI' | 'API', workflowId: string | undefined,
+    execute: (binding: Binding, caseTitle: string, signal: AbortSignal) => Promise<Execution>) {
     const binding = await currentBinding(ctx)
     let flow = workflowId ? await automationFlows.get(workflowId, bindingPrincipal(binding))
       : await startAutomationFlow(projectId, assetId, targetUrl, kind)
@@ -154,7 +232,9 @@ export function apply(ctx: Context) {
     if (flow.result === 'BLOCKED') return { status: 'WORKFLOW_BLOCKED', result: 'BLOCKED',
       workflowId: flow.id, reason: flow.nodes.find(node => node.status === 'BLOCKED' || node.status === 'FAILED')?.error }
     let produced: Execution | undefined
-    flow = await automationFlows.execute(flow, async () => { produced = await execute(binding, flow.scenario); return produced }, binding)
+    flow = await automationFlows.execute(flow, async signal => {
+      produced = await execute(binding, flow.scenario, signal); return produced
+    }, binding)
     return { ...produced, workflowId: flow.id, workflowResult: flow.result,
       coverageTaskId: flow.coverageTaskId, branch: flow.branch,
       nodes: flow.nodes.map(node => ({ name: node.name, status: node.status, error: node.error })) }
@@ -178,6 +258,27 @@ export function apply(ctx: Context) {
     async execute({ workflowId }) {
       const binding = await currentBinding(ctx)
       return asText(await automationFlows.get(workflowId, bindingPrincipal(binding)))
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'aitestwork_recover_stale_workflows',
+    description: '扫描当前 AITestWork 连接下心跳过期的本地自动化流程，把遗留 RUNNING 收口为可审计的 INCOMPLETE，并返回受控重试令牌；不会自动重复业务动作。',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute() {
+      const binding = await currentBinding(ctx)
+      return asText(await automationFlows.recoverStale(bindingPrincipal(binding)))
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'aitestwork_retry_automation_workflow',
+    description: '在人工确认目标系统没有形成重复业务结果后，用一次性 retryNonce 把超时/失联流程恢复为 PENDING。只解锁，不直接执行；随后用原资产执行入口续跑。',
+    parameters: { workflowId: { type: 'string', required: true }, retryNonce: { type: 'string', required: true },
+      safeToRetry: { type: 'boolean', required: true, description: '已核对目标系统，确认重试不会造成重复业务动作' } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute({ workflowId, retryNonce, safeToRetry }) {
+      const binding = await currentBinding(ctx)
+      return asText(await automationFlows.prepareRetry(workflowId, bindingPrincipal(binding), retryNonce, safeToRetry))
     },
   }))
   ctx.tools.register(defineTool({
@@ -268,6 +369,7 @@ export function apply(ctx: Context) {
     paramsByAsset: Record<string, Record<string, string>>, headless: boolean) {
     const binding = await currentBinding(ctx)
     const suite = await automationSuites.get(suiteId, bindingPrincipal(binding))
+    await automationSuites.heartbeat(suiteId, suite.principal)
     if (suite.items.some(item => item.targetOrigin !== new URL(targetUrl).origin))
       throw new Error('续跑目标地址与原套件不一致')
     for (const item of suite.items) {
@@ -276,12 +378,19 @@ export function apply(ctx: Context) {
       if (flow.result !== 'RUNNING' || flow.nodes.find(node => node.name === 'EXECUTE')?.status !== 'PENDING') continue
       const params = { ...commonParams, ...(paramsByAsset[String(item.assetId)] || {}) }
       try {
-        await automationFlows.execute(flow, () => item.kind === 'UI'
+        await automationSuites.markItem(suiteId, suite.principal, item.assetId, 'RUNNING')
+        const executed = await automationFlows.execute(flow, signal => item.kind === 'UI'
           ? runAITestWorkUiLocal(binding, suite.projectId, item.assetId, item.targetOrigin,
-            params, undefined, headless, item.scenario, true)
+            params, undefined, headless, item.scenario, true, undefined, signal)
           : executeApiAutomationAsset(binding, suite.projectId, item.assetId, item.targetOrigin,
-            params, undefined, undefined, adminLogs, item.scenario, true), binding)
-      } catch { /* The flow ledger retains the failed node; continue the fixed inventory. */ }
+            params, undefined, undefined, adminLogs, item.scenario, true, signal), binding)
+        await automationSuites.markItem(suiteId, suite.principal, item.assetId, executed.result,
+          executed.nodes.find(node => node.status === 'FAILED' || node.status === 'BLOCKED')?.error
+            || executed.execution?.failureReason)
+      } catch (error) {
+        await automationSuites.markItem(suiteId, suite.principal, item.assetId, 'BLOCKED',
+          error instanceof Error ? error.message : String(error))
+      }
     }
     const result = await automationSuites.finalize(suiteId, binding)
     return { suiteId: result.id, result: result.result, closeoutStatus: result.closeoutStatus,
@@ -291,26 +400,66 @@ export function apply(ctx: Context) {
       failedAssetIds: result.items.filter(item => item.status === 'FAIL').map(item => item.assetId),
       blockedAssetIds: result.items.filter(item => item.status === 'BLOCKED').map(item => item.assetId),
       reportPath: result.reportPath, reportError: result.reportError,
-      ...(result.reportCreated ? displayReport({ reportPath: result.reportPath, result: result.result }, '整轮自动化') : {}) }
+    }
   }
   ctx.tools.register(defineTool({
-    name: 'aitestwork_run_project_automation',
-    description: '全量执行项目中未舍弃的 UI/API 自动化资产：工具分页锁定目标，逐条预检运行时数据，串行运行全部可执行项，阻断项进入整轮 PDF；无需手工列资产 ID 或调用子 Agent。每条只运行一次，整轮报告含成功/失败 UI 截图。长任务中断可用返回的 suiteId 续跑。',
-    parameters: { projectId: { type: 'number', required: true }, targetUrl: { type: 'string', required: true },
-      commonParams: { type: 'object', additionalProperties: true, description: '当前环境的通用字符串测试数据；不写入映射' },
-      paramsByAsset: { type: 'object', additionalProperties: true, description: '按资产 ID 覆盖当前环境测试账号、手机号等运行时字符串数据' },
-      environmentRules: { type: 'array', items: { type: 'string' }, description: '已确认的本环境业务规则前提，写入本地 PDF' },
-      headless: { type: 'boolean', description: '默认无头串行执行；false 显示并逐次回收浏览器窗口' } },
+    name: 'aitestwork_scan_automation_readiness',
+    description: '分页扫描项目全部未舍弃自动化资产的复跑就绪状态；检查用例改版、孤儿用例、验证/审核状态和运行数据契约，不执行浏览器或接口请求。用于设计变更后的批量影响检查。',
+    parameters: { projectId: { type: 'number', required: true },
+      commonParams: { type: 'object', additionalProperties: true, description: '可选的当前环境通用字符串数据，仅用于契约预检' },
+      paramsByAsset: { type: 'object', additionalProperties: true, description: '可选的按资产 ID 运行数据，仅用于契约预检' },
+      tier: { type: 'string', description: 'ALL、SMOKE、REGRESSION 或 EXTENDED；默认 ALL' },
+      page: { type: 'number', description: '问题清单页码，默认 1' },
+      pageSize: { type: 'number', description: '每页 1-100，默认 50' } },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-    async execute({ projectId, targetUrl, commonParams, paramsByAsset, environmentRules, headless }) {
-      const binding = await currentBinding(ctx)
+    async execute({ projectId, commonParams, paramsByAsset, tier, page, pageSize }) {
+      const currentPage = page === undefined ? 1 : Number(page)
+      const size = pageSize === undefined ? 50 : Number(pageSize)
+      if (!Number.isSafeInteger(currentPage) || currentPage < 1 || !Number.isSafeInteger(size) || size < 1 || size > 100)
+        throw new Error('就绪扫描页码或每页数量无效')
       const common = (commonParams || {}) as Record<string, string>
       const perAsset = (paramsByAsset || {}) as Record<string, Record<string, string>>
       if (Object.values(common).some(value => typeof value !== 'string')
           || Object.values(perAsset).some(values => !values || typeof values !== 'object'
             || Object.values(values).some(value => typeof value !== 'string')))
         throw new Error('运行时测试数据必须是字符串，且按资产 ID 分组')
-      const selected = await selectProjectAutomationAssets(binding, projectId, common, perAsset)
+      const selectedTier = (tier || 'ALL') as 'ALL' | 'SMOKE' | 'REGRESSION' | 'EXTENDED'
+      const inspected = await selectProjectAutomationAssets(await currentBinding(ctx), projectId, common, perAsset, selectedTier)
+      const issues = inspected.filter(item => item.preflightError).map(item => ({ assetId: item.asset.id,
+        caseNo: item.asset.caseNo, assetType: item.asset.assetType, status: item.asset.status,
+        reason: item.preflightError }))
+      const start = (currentPage - 1) * size
+      return asText({ projectId, tier: selectedTier, totalAssets: inspected.length, readyCount: inspected.length - issues.length,
+        issueCount: issues.length, page: currentPage, pageSize: size, totalPages: Math.max(1, Math.ceil(issues.length / size)),
+        issues: issues.slice(start, start + size),
+        nextAction: issues.length ? '先修订用例已变更/数据契约不满足/未审核资产，再启动全量套件。' : '全部资产通过只读预检；仍需真实执行后才能给出测试结论。' })
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'aitestwork_run_project_automation',
+    description: '按 ALL/SMOKE/REGRESSION/EXTENDED 分层执行项目 UI/API 自动化资产：工具分页锁定目标，逐条预检运行时数据，串行运行全部可执行项，阻断项进入整轮 PDF；无需手工列资产 ID 或调用子 Agent。每条只运行一次，整轮报告含成功/失败 UI 截图。长任务中断可用返回的 suiteId 续跑。',
+    parameters: { projectId: { type: 'number', required: true }, targetUrl: { type: 'string', required: true },
+      commonParams: { type: 'object', additionalProperties: true, description: '当前环境的通用字符串测试数据；不写入映射' },
+      paramsByAsset: { type: 'object', additionalProperties: true, description: '按资产 ID 覆盖当前环境测试账号、手机号等运行时字符串数据' },
+      environmentRules: { type: 'array', items: { type: 'string' }, description: '已确认的本环境业务规则前提，写入本地 PDF' },
+      tier: { type: 'string', description: 'ALL 全部；SMOKE 只跑冒烟；REGRESSION 跑冒烟+回归；EXTENDED 跑全部层级。默认 ALL' },
+      headless: { type: 'boolean', description: '默认无头串行执行；false 显示并逐次回收浏览器窗口' } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute({ projectId, targetUrl, commonParams, paramsByAsset, environmentRules, tier, headless }) {
+      const binding = await currentBinding(ctx)
+      const target = await preflightTarget(targetUrl)
+      const principal = bindingPrincipal(binding)
+      const active = await automationSuites.findActive(principal, projectId, target.targetOrigin)
+      if (active) return asText({ mode: 'AITESTWORK', status: 'ALREADY_RUNNING', suiteId: active.id,
+        result: active.result, nextAction: `请用 aitestwork_get_automation_suite 查询 ${active.id}，不要重复启动。` })
+      const common = (commonParams || {}) as Record<string, string>
+      const perAsset = (paramsByAsset || {}) as Record<string, Record<string, string>>
+      if (Object.values(common).some(value => typeof value !== 'string')
+          || Object.values(perAsset).some(values => !values || typeof values !== 'object'
+            || Object.values(values).some(value => typeof value !== 'string')))
+        throw new Error('运行时测试数据必须是字符串，且按资产 ID 分组')
+      const selectedTier = (tier || 'ALL') as 'ALL' | 'SMOKE' | 'REGRESSION' | 'EXTENDED'
+      const selected = await selectProjectAutomationAssets(binding, projectId, common, perAsset, selectedTier)
       if (!selected.length) throw new Error('项目没有未舍弃的自动化资产，未执行任何测试')
       const items = []
       for (let offset = 0; offset < selected.length; offset += 20) {
@@ -320,9 +469,21 @@ export function apply(ctx: Context) {
           preflightError,
         }))))
       }
-      const suite = await automationSuites.start(binding, projectId, items,
-        Array.isArray(environmentRules) ? environmentRules as string[] : [])
-      return asText(await executeFixedSuite(suite.id, targetUrl, common, perAsset, headless ?? true))
+      const started = await automationSuites.startExclusive(binding, projectId, items,
+        [...(Array.isArray(environmentRules) ? environmentRules as string[] : []),
+          `执行层级：${selectedTier}`, `执行前检查：目标 ${target.targetOrigin} 可达，HTTP ${target.status}`], true)
+      const suite = started.suite
+      if (started.existing) return asText({ mode: 'AITESTWORK', status: 'ALREADY_RUNNING', suiteId: suite.id,
+        result: suite.result, nextAction: `已存在同项目同目标套件；请查询或续跑 ${suite.id}，不要重复启动。` })
+      const background = (async () => {
+        await automationSuites.prepare(suite.id, binding)
+        await executeFixedSuite(suite.id, targetUrl, common, perAsset, headless ?? true)
+      })().catch(error => automationSuites.interrupt(suite.id, principal, error).then(() => undefined))
+        .finally(() => suiteBackgroundRuns.delete(suite.id))
+      suiteBackgroundRuns.set(suite.id, background)
+      return asText({ mode: 'AITESTWORK', status: 'RUNNING', suiteId: suite.id,
+        expected: suite.items.length,
+        nextAction: `已持久化后台执行。请用 aitestwork_get_automation_suite 轮询 ${suite.id}；会话中断不会丢失套件 ID。` })
     },
   }))
   ctx.tools.register(defineTool({
@@ -511,6 +672,20 @@ export function apply(ctx: Context) {
         return { kind: 'deny' as const, reason: error instanceof Error ? error.message : '待办读取失败' }
       }
     }
+    if (exec.name === 'aitestwork_retry_automation_workflow') {
+      try {
+        const values = exec.arguments as Record<string, unknown> | undefined
+        if (!values || typeof values.workflowId !== 'string' || typeof values.retryNonce !== 'string'
+            || values.safeToRetry !== true) throw new Error('重试参数无效，必须先确认不会产生重复业务动作')
+        const binding = await currentBinding(ctx)
+        const flow = await automationFlows.get(values.workflowId, bindingPrincipal(binding))
+        if (flow.retryNonce !== values.retryNonce) throw new Error('重试令牌无效或已使用')
+        return { kind: 'ask' as const,
+          reason: `流程 ${flow.id}（资产 #${flow.assetId}）上次执行超时或失联，业务结果未知。请确认已在目标系统核对且重新执行不会产生重复写入；确认后仅解锁为待执行，不会在本次确认中自动重跑。` }
+      } catch (error) {
+        return { kind: 'deny' as const, reason: error instanceof Error ? error.message : '自动化重试校验失败' }
+      }
+    }
     if (exec.name === 'aitestwork_prepare_case_design') {
       try { return { kind: 'ask' as const, reason: designModeApproval(exec.name, exec.arguments)! } }
       catch (error) { return { kind: 'deny' as const, reason: error instanceof Error ? error.message : 'TOM 模式无效' } }
@@ -561,7 +736,7 @@ export function apply(ctx: Context) {
     }
   })
   ctx.commands.register({
-    name: 'aitestwork-bind',
+    name: 'aitest-bind',
     description: '将当前本机 DSH 绑定到 AITestWork 账户',
     input: { hint: '<服务地址> <Web 页面生成的 12 位绑定码>' },
     recordInput: false,
@@ -600,7 +775,7 @@ export function apply(ctx: Context) {
   })
 
   ctx.commands.register({
-    name: 'aitestwork-unbind',
+    name: 'aitest-unbind',
     description: '移除本机 AITestWork 连接凭据；可在 Web 页面撤销连接',
     recordInput: false,
     async handler() {
@@ -617,7 +792,7 @@ export function apply(ctx: Context) {
   })
 
   ctx.commands.register({
-    name: 'aitestwork-status',
+    name: 'aitest-status',
     description: '查看本机 AITestWork 服务地址、绑定用户和连接状态',
     async handler() {
       try {
@@ -633,7 +808,7 @@ export function apply(ctx: Context) {
   })
 
   ctx.commands.register({
-    name: 'aitestwork-project-create',
+    name: 'aitest-project-create',
     description: '本人在 AITestWork 创建测试项目，返回项目 ID',
     input: { hint: '<项目名称> [| 项目说明]' },
     async handler({ rawInput }) {
@@ -652,7 +827,7 @@ export function apply(ctx: Context) {
   })
 
   ctx.commands.register({
-    name: 'aitestwork-stage',
+    name: 'aitest-stage',
     description: '本人查看本轮测试任务的某个阶段完整内容',
     input: { hint: '<项目 ID> <任务 ID> <阶段名>' },
     async handler({ rawInput }) {
@@ -676,7 +851,7 @@ export function apply(ctx: Context) {
   })
 
   ctx.commands.register({
-    name: 'aitestwork-confirm-stage',
+    name: 'aitest-confirm-stage',
     description: '本人确认已经查看的需求、测试点或覆盖阶段',
     input: { hint: '<项目 ID> <任务 ID> <阶段名>' },
     async handler({ rawInput }) {
@@ -698,7 +873,7 @@ export function apply(ctx: Context) {
   })
 
   ctx.commands.register({
-    name: 'aitestwork-drafts',
+    name: 'aitest-drafts',
     description: '列出本人在项目中的草稿，供审核和提交',
     input: { hint: '<项目 ID>' },
     async handler({ rawInput }) {
@@ -713,7 +888,7 @@ export function apply(ctx: Context) {
   })
 
   ctx.commands.register({
-    name: 'aitestwork-draft',
+    name: 'aitest-draft',
     description: '由本人查看个人草稿完整内容，以便审核',
     input: { hint: '<项目 ID> <草稿 ID>' },
     async handler({ rawInput }) {
@@ -730,7 +905,7 @@ export function apply(ctx: Context) {
   })
 
   ctx.commands.register({
-    name: 'aitestwork-submit',
+    name: 'aitest-submit',
     description: '本人核对草稿后，输入完整标题显式提交正式用例',
     input: { hint: '<项目 ID> <草稿 ID> <审核过的完整标题>' },
     async handler({ rawInput }) {
@@ -750,7 +925,7 @@ export function apply(ctx: Context) {
   })
 
   ctx.commands.register({
-    name: 'aitestwork-style',
+    name: 'aitest-style',
     description: '本人设置项目内的用例写作偏好；留空可清除',
     input: { hint: '<项目 ID> <写作偏好；留空清除>' },
     async handler({ rawInput }) {
@@ -767,7 +942,7 @@ export function apply(ctx: Context) {
   })
 
   ctx.commands.register({
-    name: 'aitestwork-style-candidates',
+    name: 'aitest-style-candidates',
     description: '本人查看 DSH 提出的个人写作习惯候选及依据',
     input: { hint: '<项目 ID>' },
     async handler({ rawInput }) {
@@ -788,7 +963,7 @@ export function apply(ctx: Context) {
 
   for (const decision of ['accept', 'reject'] as const) {
     ctx.commands.register({
-      name: `aitestwork-style-${decision}`,
+      name: `aitest-style-${decision}`,
       description: decision === 'accept' ? '本人确认已查看的偏好候选并使其生效' : '本人拒绝已查看的偏好候选',
       input: { hint: '<项目 ID> <候选 ID>' },
       async handler({ rawInput }) {
@@ -816,7 +991,7 @@ export function apply(ctx: Context) {
   }
 
   ctx.commands.register({
-    name: 'aitestwork-capture-start',
+    name: 'aitest-capture-start',
     description: '本人打开带被动轨迹采集的浏览器窗口',
     input: { hint: '<项目 ID> <HTTP/HTTPS 地址> [任务 ID] [名称]' },
     async handler({ rawInput }) {
@@ -833,7 +1008,7 @@ export function apply(ctx: Context) {
   })
 
   ctx.commands.register({
-    name: 'aitestwork-capture-stop',
+    name: 'aitest-capture-stop',
     description: '停止本机浏览器采集；原始证据只保存在本机',
     input: { hint: '<项目 ID> <采集会话 ID>' },
     async handler({ rawInput }) {
@@ -849,7 +1024,7 @@ export function apply(ctx: Context) {
   })
 
   ctx.commands.register({
-    name: 'aitestwork-capture-evidence',
+    name: 'aitest-capture-evidence',
     description: '查看已回写采集会话的证据文件和校验摘要',
     input: { hint: '<项目 ID> <采集会话 ID>' },
     async handler({ rawInput }) {
@@ -865,7 +1040,7 @@ export function apply(ctx: Context) {
   })
 
   ctx.commands.register({
-    name: 'aitestwork-capture-download',
+    name: 'aitest-capture-download',
     description: '本人下载并校验原始证据，生成本地录屏帧查看页',
     input: { hint: '<项目 ID> <采集会话 ID>' },
     async handler({ rawInput }) {
@@ -922,7 +1097,12 @@ export function apply(ctx: Context) {
     },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     async execute({ projectId, sessionId }) {
-      return asText(await capture.stopLocal(await currentBinding(ctx), projectId, sessionId))
+      try { return asText(await capture.stopLocal(await currentBinding(ctx), projectId, sessionId)) }
+      catch (error) {
+        return asText({ sessionId, captureState: capture.isActive(sessionId) ? 'STILL_OPEN' : 'CLOSED',
+          stillOpen: capture.isActive(sessionId),
+          error: error instanceof Error ? error.message : '停止采集失败' })
+      }
     },
   }))
 
@@ -1292,7 +1472,7 @@ export function apply(ctx: Context) {
 
   ctx.tools.register(defineTool({
     name: 'aitestwork_propose_locator_map',
-    description: '将实测控件定位映射提交为待审核项目资产；不是可执行脚本。locators 每项含 page、control、strategy(TEST_ID/ROLE/LABEL/PLACEHOLDER/TEXT/CSS)、selector、evidence。',
+    description: '将实测控件定位映射提交为待审核项目资产；不是可执行脚本。locators 每项含 page、control、strategy(TEST_ID/ROLE/LABEL/PLACEHOLDER/TEXT/CSS)、selector、evidence，可选 locale 保存语言变体。',
     parameters: {
       projectId: { type: 'number', required: true },
       workSessionId: { type: 'number', required: true },
@@ -1322,7 +1502,7 @@ export function apply(ctx: Context) {
 
   ctx.tools.register(defineTool({
     name: 'aitestwork_create_auto_asset',
-    description: '为用例创建执行映射 v1。单点 UI 场景先查导航锚点；需要从入口进入时保存 navigation:{entryPage,steps,arrival}，功能动作仍放 page/steps/assertions。导航到达定位器与目标路径都要核对；旧映射可无 navigation。UI 支持 click/fill/press/select/check/uncheck/waitFor/wait/scroll/drag；优先用 waitFor 或 waitForResponse 等可观察条件，只有无可观察状态的异步重置才用 {type:"wait",timeoutMs:500}（100–30000 毫秒、累计最多 60000 毫秒，无 locator）；滚轮用 scroll + locator + deltaY；拖拽用 drag + locator + 非零 deltaX/deltaY（可选 dragSteps=2–50）；等待后仍须断言核对结果。同名按钮用 locator.within 限定抽屉或弹窗。assetType=API 时使用 steps:[{method:"GET|POST|PUT|PATCH|DELETE|HEAD",path:"/相对路径",headers?:{},body?:{},extract?:{变量:"$.data.id"}}] 和 assertions:[{stepIndex:0,target:"STATUS|HEADER|JSON",path?:"$.data.id",operator:"EQ|CONTAINS|EXISTS",expected?:200}]。API 密钥只能用 {secretRef:"NAME"} 或 ${secret:NAME} 引用，不能写明文。caseNo 须等于归属用例编号。',
+    description: '为用例创建执行映射。新建或实质修订使用 schemaVersion=3，强制声明 runtimeData、regressionTier、expectedOutcomes 和 knowledgeRefs；assertions[*].expectedRef 建立主断言归因，日志只能作为辅助证据。UI locator 应优先写跨语言 semanticKey/controlType，可附 aliases/localizedFallbacks/fallback；顺序为 testId→role→id/稳定 CSS→label/结构语义→text/textPrefix/textRegex。不可逆动作标 risk=IRREVERSIBLE 或 BLOCKING，插件只读多轮探测稳定后只执行一次。支持 navigation 锚点、waitFor/wait/scroll/drag 和 executionPolicy{timeoutMs,probeRounds,probeIntervalMs,probeTotalMs,stableRounds,irreversibleConfirm}。填写数据必须用 ${参数名}运行时注入；执行后仍须有可观察断言。API 映射使用相对路径、结构化断言和本机 secretRef，不得写明文密钥。caseNo 须等于归属用例编号。',
     parameters: {
       projectId: { type: 'number', required: true },
       workSessionId: { type: 'number', required: true },
@@ -1331,9 +1511,15 @@ export function apply(ctx: Context) {
       caseId: { type: 'number', required: true },
       assetType: { type: 'string', description: 'UI 或 API；省略时为 UI' },
       mapping: { type: 'object', required: true, additionalProperties: true },
+      sourceAssetId: { type: 'number', description: '采用项目候选资产时填写来源资产 ID；新映射仍须升级为 schemaVersion=3' },
+      forceNew: { type: 'boolean', description: '仅在候选确认不适用的纯新场景为 true' },
+      forceNewReason: { type: 'string', description: 'forceNew=true 时必填，说明候选的具体不适用差异，至少 10 字' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-    async execute({ projectId, workSessionId, requestKey, caseKind, caseId, assetType, mapping }) {
+    async execute({ projectId, workSessionId, requestKey, caseKind, caseId, assetType, mapping, sourceAssetId,
+      forceNew, forceNewReason }) {
+      if (!mapping || Number((mapping as Record<string, unknown>).schemaVersion) !== 3)
+        throw new Error('新建自动化资产必须使用 schemaVersion=3，并声明 runtimeData、regressionTier、expectedOutcomes 和 knowledgeRefs；旧资产仍可读取和运行，但不能以旧结构新建。')
       const binding = await currentBinding(ctx)
       const detail = caseKind === 'DRAFT'
         ? await callUserApi<{ draft?: { caseTitle?: string; moduleName?: string }; caseTitle?: string; moduleName?: string }>(
@@ -1347,10 +1533,12 @@ export function apply(ctx: Context) {
       const candidates = await callApi<Array<{ scope: string; assetId: number; publicationId?: number; matchScore: number }>>(
         binding, `/api/aitestwork/dsh/tools/automation-publications/candidates?${params}`)
       const related = candidates.filter(candidate => candidate.matchScore >= 6)
-      if (related.length)
-        throw new Error(`发现 ${related.length} 个相关执行映射，新建入口已关闭。请读取并复制本项目候选，或采用跨项目发布版：${JSON.stringify(related.slice(0, 5))}`)
+      if (related.length && !forceNew)
+        throw new Error(`发现 ${related.length} 个相关执行映射，新建入口已关闭。相似判定依据为用例标题/模块与候选的 matchScore>=6，候选摘要：${JSON.stringify(related.slice(0, 5))}。请复用候选；确属纯新场景时传 forceNew=true 和 forceNewReason。`)
+      if (forceNew && (typeof forceNewReason !== 'string' || forceNewReason.trim().length < 10))
+        throw new Error('forceNew 必须提供至少 10 字的候选不适用依据')
       return asText(await callApi(binding, `${projectPath(projectId)}/automation-assets`, 'POST',
-        { workSessionId, requestKey, caseKind, caseId, assetType, mapping }))
+        { workSessionId, requestKey, caseKind, caseId, assetType, mapping, sourceAssetId }))
     },
   }))
 
@@ -1360,10 +1548,11 @@ export function apply(ctx: Context) {
     parameters: {
       projectId: { type: 'number', required: true, description: '当前 AITestWork 项目 ID' },
       change: { type: 'string', required: true, description: '本次业务/页面变化的自然语言描述，最多 500 字' },
+      allowSourceAssetId: { type: 'number', description: '已明确选定的来源资产 ID；不因本轮检索词变化丢失' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-    async execute({ projectId, change }) {
-      return asText(await findAutoAssetCandidates(await currentBinding(ctx), projectId, change))
+    async execute({ projectId, change, allowSourceAssetId }) {
+      return asText(await findAutoAssetCandidates(await currentBinding(ctx), projectId, change, allowSourceAssetId))
     },
   }))
 
@@ -1384,7 +1573,7 @@ export function apply(ctx: Context) {
 
   ctx.tools.register(defineTool({
     name: 'aitestwork_copy_ui_asset_version',
-    description: '从已验证的 UI 映射复制原页面、步骤、定位和断言，仅应用明确的差异，保存为同一用例的待验证新版本或新用例的 v1 资产。业务条件变化用此工具，不能伪装成只改 locator 的自愈；保存后仍须真实运行并按规则审核。',
+    description: '从已验证的 UI 映射复制原页面、步骤、定位和断言，仅应用明确差异。edits 的数组项（包括 logAssertions）必须带 index；insert 允许 0..当前长度，replace/remove 允许 0..长度-1。工具会一次返回全部结构错误与字面数据/waitForResponse 前置问题。',
     parameters: {
       projectId: { type: 'number', required: true },
       sourceAssetId: { type: 'number', required: true },
@@ -1393,7 +1582,7 @@ export function apply(ctx: Context) {
       requestKey: { type: 'string', required: true, description: '重试保持不变的幂等键' },
       changeReason: { type: 'string', required: true, description: '业务修订依据，至少 10 字' },
       edits: { type: 'array', required: true, items: { type: 'object', additionalProperties: true },
-        description: '1–20 项差异，每项 {operation:replace|insert|remove,section:page|schemaVersion|intent|runtimeData|preconditions|mutationProof|navigation|steps|assertions|logAssertions,index?:从0开始,value?:完整值}；未列出的旧步骤和断言自动保留。业务修订须补齐 schemaVersion 2 的意图、运行参数契约、前置数据契约与变更证明，并重新验证审核' },
+        description: '1–20 项差异，每项 {operation:replace|insert|remove,section:page|schemaVersion|intent|regressionTier|runtimeData|expectedOutcomes|knowledgeRefs|localeHints|localeNormalization|preconditions|mutationProof|navigation|steps|assertions|logAssertions,index?:从0开始,value?:完整值}；未列出的旧步骤和断言自动保留。业务修订须补齐 schemaVersion 2 的意图、回归层级、运行参数契约、预期归因、知识来源、前置数据契约与变更证明，并重新验证审核' },
       expectedVersion: { type: 'number', description: 'REVISE 必填：来源资产 currentVersion' },
       targetCaseKind: { type: 'string', description: 'NEW_CASE 必填：DRAFT 或 FORMAL' },
       targetCaseId: { type: 'number', description: 'NEW_CASE 必填：新用例 ID' },
@@ -1412,11 +1601,36 @@ export function apply(ctx: Context) {
 
   ctx.tools.register(defineTool({
     name: 'aitestwork_list_auto_assets',
-    description: '列出项目中可访问的 UI/API 自动化资产、当前版本、审核状态和自愈次数；只有已验证且已审核的映射可日常复跑。',
+    description: '列出项目中可访问的 UI/API 自动化资产，并明确区分 currentVersion（当前生效版）与 pendingVersion/candidateStatus（待验证候选版）；修订只能使用 currentVersion。只有已验证且已审核的映射可日常复跑。',
     parameters: { projectId: { type: 'number', required: true } },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     async execute({ projectId }) {
-      return asText(await callApi(await currentBinding(ctx), `${projectPath(projectId)}/automation-assets`))
+      const binding = await currentBinding(ctx)
+      const base = `${projectPath(projectId)}/automation-assets`
+      const assets = await callApi<Array<Record<string, unknown> & {
+        id: number; currentVersion: number; latestVersion: number
+      }>>(binding, base)
+      const annotated = []
+      for (let offset = 0; offset < assets.length; offset += 12) {
+        annotated.push(...await Promise.all(assets.slice(offset, offset + 12).map(async asset => {
+          if (asset.latestVersion <= asset.currentVersion) return {
+            ...asset, effectiveVersion: asset.currentVersion, pendingVersion: null,
+            candidateStatus: null, versionGuidance: `v${asset.currentVersion} 为当前生效版`,
+          }
+          try {
+            const candidate = await callApi<{ status: string; reviewStatus?: string }>(binding,
+              `${base}/${asset.id}/versions/${asset.latestVersion}`)
+            return { ...asset, effectiveVersion: asset.currentVersion, pendingVersion: asset.latestVersion,
+              candidateStatus: candidate.status, candidateReviewStatus: candidate.reviewStatus,
+              versionGuidance: `v${asset.currentVersion} 为当前生效版；v${asset.latestVersion} 为${candidate.status === 'DRAFT' ? '待验证候选版' : `候选版（${candidate.status}）`}，修订 expectedVersion 必须使用 ${asset.currentVersion}` }
+          } catch (error) {
+            return { ...asset, effectiveVersion: asset.currentVersion, pendingVersion: asset.latestVersion,
+              candidateStatus: 'UNKNOWN', candidateReadError: error instanceof Error ? error.message : String(error),
+              versionGuidance: `v${asset.currentVersion} 为当前生效版；v${asset.latestVersion} 候选状态读取失败，修订 expectedVersion 仍必须使用 ${asset.currentVersion}` }
+          }
+        })))
+      }
+      return asText(annotated)
     },
   }))
 
@@ -1436,7 +1650,7 @@ export function apply(ctx: Context) {
 
   ctx.tools.register(defineTool({
     name: 'aitestwork_revise_auto_asset',
-    description: '按唯一资产 ID 修订执行映射，生成待验证的新版本，不覆盖旧版本。先读取当前版本和完整映射；个人草稿的创建人或项目管理者可修订。修改业务步骤或断言时必须说明依据；不得把断言失败伪装成定位自愈。',
+    description: '按唯一资产 ID 修订执行映射，生成待验证的新版本，不覆盖旧版本。工具会重新读取资产并强制 expectedVersion 等于 currentVersion；latestVersion 是待验证候选时绝不能代替 currentVersion。修改业务步骤或断言时必须说明依据；不得把断言失败伪装成定位自愈。',
     parameters: {
       projectId: { type: 'number', required: true },
       assetId: { type: 'number', required: true },
@@ -1447,8 +1661,19 @@ export function apply(ctx: Context) {
     },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     async execute({ projectId, assetId, requestKey, expectedVersion, changeReason, mapping }) {
-      return asText(await callApi(await currentBinding(ctx), `${projectPath(projectId)}/automation-assets/${assetId}/versions`,
-        'POST', { requestKey, expectedVersion, changeReason, mapping }))
+      const binding = await currentBinding(ctx)
+      const base = `${projectPath(projectId)}/automation-assets/${assetId}`
+      const asset = await callApi<{ status: string; blockedReason?: string; currentVersion: number; latestVersion: number }>(binding, base)
+      if (asset.status === 'BLOCKED') throw new Error(`ASSET_BLOCKED: ${asset.blockedReason || '资产处于人工阻断状态'}`)
+      if (expectedVersion !== asset.currentVersion) throw new Error(
+        `EXPECTED_VERSION_MISMATCH: expected=${expectedVersion} current=${asset.currentVersion}；请使用 currentVersion=${asset.currentVersion}，不要使用 latestVersion=${asset.latestVersion}`)
+      if (asset.latestVersion > asset.currentVersion) {
+        const candidate = await callApi<{ status: string }>(binding, `${base}/versions/${asset.latestVersion}`)
+        if (candidate.status === 'DRAFT') throw new Error(
+          `PENDING_CANDIDATE_EXISTS: v${asset.latestVersion} 是待验证候选版；请先执行或舍弃该候选，不能再创建修订版`)
+      }
+      return asText(await callApi(binding, `${base}/versions`, 'POST',
+        { requestKey, expectedVersion, changeReason, mapping }))
     },
   }))
 
@@ -1557,7 +1782,7 @@ export function apply(ctx: Context) {
 
   ctx.tools.register(defineTool({
     name: 'aitestwork_run_auto_asset',
-    description: '在本机执行 UI 浏览器映射并在本机保存 trace/截图/录屏/PDF，向后台只回写结果摘要。结束后必须把返回的 reportPath 本地测试报告路径告知用户。headless 可选，默认有界面；首次或候选验证须显式传 versionNo。环境故障候选可重试；仅定位失败可自愈。',
+    description: '在本机执行一次完整 UI 映射并在本机保存 trace/截图/录屏/PDF，向后台只回写结果摘要。${参数}替换与参数契约在本次执行启动浏览器前自动校验，不要先做额外能力诊断。返回值固定含 mode=HUB 和 reportPath。此工具需宿主审批时只能在主会话执行；workflow/子 Agent 不得执行需审批的 UI 运行，应只做拆分与汇总。',
     parameters: {
       projectId: { type: 'number', required: true },
       assetId: { type: 'number', required: true },
@@ -1566,14 +1791,16 @@ export function apply(ctx: Context) {
       versionNo: { type: 'number', description: '首次验证或自愈候选版本号；日常省略以使用当前已验证版' },
       headless: { type: 'boolean', description: '是否无界面执行；默认 false。切换模式会关闭空闲的旧浏览器窗口，运行中的采集会话不会被切换' },
       workflowId: { type: 'string', description: '已准备的固定流程任务 ID；省略时自动建立，但动态规则需在执行后补全' },
+      workSessionId: { type: 'number', description: '当前 AITestWork 测试任务 ID；自愈成功时用于自动提交 locator map 待审候选' },
     },
     output: { schema: { type: 'string' }, render: (_args, value) => renderAutomationResult(value) },
-    async execute({ projectId, assetId, targetUrl, params, versionNo, headless, workflowId }) {
+    async execute({ projectId, assetId, targetUrl, params, versionNo, headless, workflowId, workSessionId }) {
       const values = (params || {}) as Record<string, unknown>
       if (Object.values(values).some(value => typeof value !== 'string')) throw new Error('运行时测试数据必须是字符串')
       return asVisibleReport(await runWithAutomationFlow(projectId, assetId, targetUrl, 'UI', workflowId,
-        async (binding, caseTitle) => runAITestWorkUiLocal(binding, projectId, assetId,
-          targetUrl, values as Record<string, string>, versionNo, headless || false, caseTitle)), 'AITestWork UI')
+        async (binding, caseTitle, signal) => runAITestWorkUiLocal(binding, projectId, assetId,
+          targetUrl, values as Record<string, string>, versionNo, headless || false, caseTitle, false,
+          workSessionId, signal)), 'AITestWork UI')
     },
   }))
 
@@ -1690,8 +1917,8 @@ export function apply(ctx: Context) {
       const values = (params || {}) as Record<string, unknown>
       if (Object.values(values).some(value => typeof value !== 'string')) throw new Error('接口测试参数必须是字符串')
       return asVisibleReport(await runWithAutomationFlow(projectId, assetId, targetUrl, 'API', workflowId,
-        async (binding, caseTitle) => executeApiAutomationAsset(binding, projectId, assetId,
-          targetUrl, values as Record<string, string>, versionNo, undefined, adminLogs, caseTitle, true)), 'AITestWork API')
+        async (binding, caseTitle, signal) => executeApiAutomationAsset(binding, projectId, assetId,
+          targetUrl, values as Record<string, string>, versionNo, undefined, adminLogs, caseTitle, true, signal)), 'AITestWork API')
     },
   }))
 
@@ -1723,6 +1950,7 @@ export function apply(ctx: Context) {
         'POST', { requestKey, failedRunId, diagnosis, mapping }))
     },
   }))
+
   ctx.tools.register(defineTool({
     name: 'aitestwork_heal_and_verify_auto_asset',
     description: '定位失败后的闭环工具：只允许 locator 变化，创建自愈候选后立即用同一目标和本轮注入数据真实执行候选版本。PASS 时由后端晋升并保留最多 4 个备用定位；失败保留旧当前版并返回现场报告。',
@@ -1743,8 +1971,9 @@ export function apply(ctx: Context) {
       if (!Number.isSafeInteger(candidate.versionNo) || candidate.versionNo < 1)
         throw new Error('自愈候选版本无效，未启动浏览器验证')
       const run = await runWithAutomationFlow(projectId, assetId, targetUrl, 'UI', flow.id,
-        (activeBinding, caseTitle) => runAITestWorkUiLocal(activeBinding, projectId, assetId, targetUrl,
-          (params || {}) as Record<string, string>, candidate.versionNo, headless ?? true, caseTitle, true))
+        (activeBinding, caseTitle, signal) => runAITestWorkUiLocal(activeBinding, projectId, assetId, targetUrl,
+          (params || {}) as Record<string, string>, candidate.versionNo, headless ?? true, caseTitle, true,
+          undefined, signal))
       return asText({ candidateVersion: candidate.versionNo, healVerified: run.result === 'PASS', ...run })
     },
   }))

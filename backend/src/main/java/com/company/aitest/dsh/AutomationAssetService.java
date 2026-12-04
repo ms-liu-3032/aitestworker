@@ -31,7 +31,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AutomationAssetService {
     private static final Set<String> ACTIONS = Set.of("click", "fill", "press", "select", "check", "uncheck", "waitFor", "wait", "scroll", "drag");
-    private static final Set<String> LOCATORS = Set.of("testId", "role", "label", "placeholder", "text", "css", "nth");
+    private static final Set<String> LOCATORS = Set.of("testId", "role", "label", "placeholder", "text", "textPrefix", "textRegex", "css", "nth");
     private static final Set<String> RESULTS = Set.of("PASS", "LOCATOR_FAILURE", "ASSERTION_FAILURE",
             "ENVIRONMENT_FAILURE", "DATA_FAILURE", "OTHER_FAILURE");
     private static final Set<String> API_METHODS = Set.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD");
@@ -87,7 +87,7 @@ public class AutomationAssetService {
                                 String scenario, String compatibilityDecision, String compatibilityBasis) {}
     public record Adoption(Long targetAssetId, Long targetProjectId, String targetStatus,
                            int targetVersion, LocalDateTime adoptedAt) {}
-    public record Asset(Long id, Long projectId, String caseKind, Long caseId, String caseNo,
+    public record Asset(Long id, Long projectId, String caseKind, Long caseId, String caseNo, String caseTitle,
                         String status, int currentVersion, int latestVersion, int healCount,
                         String blockedReason, Long createdBy, int sourceCaseVersion, int caseVersion,
                         boolean caseStale, boolean caseMissing, String reviewStatus, String archiveReason,
@@ -112,6 +112,8 @@ public class AutomationAssetService {
         var session = sessions.get(projectId, input.workSessionId(), user);
         if (!"ACTIVE".equals(session.status())) throw new BusinessException("测试任务已关闭");
         String assetType = assetType(input.assetType());
+        if (!adopting && (input.mapping() == null || input.mapping().path("schemaVersion").asInt(-1) != 3))
+            throw new BusinessException("新建自动化资产必须使用 schemaVersion 3，并声明运行数据契约、回归层级、预期归因和知识来源");
         String caseNo = caseNo(projectId, input.caseKind(), input.caseId(), user);
         String mapping = canonical(input.mapping(), caseNo, assetType);
         String hash = sha256(mapping);
@@ -268,6 +270,7 @@ public class AutomationAssetService {
                        (SELECT p.id FROM automation_publication p WHERE p.asset_id=a.id AND p.version_no=a.current_version
                           AND p.scope='SYSTEM' AND p.status='PENDING_REVIEW' LIMIT 1) system_request_id,
                        CASE a.case_kind WHEN 'DRAFT' THEN d.case_no ELSE c.case_no END case_no,
+                       CASE a.case_kind WHEN 'DRAFT' THEN d.case_title ELSE c.case_title END case_title,
                        CASE a.case_kind WHEN 'DRAFT' THEN d.version_no ELSE c.version END case_version,
                        CASE WHEN a.case_kind='FORMAL' AND (c.case_status <> 'SUBMITTED'
                            OR c.deprecated_at IS NOT NULL) THEN 1 ELSE 0 END case_unavailable
@@ -335,6 +338,7 @@ public class AutomationAssetService {
                        (SELECT p.id FROM automation_publication p WHERE p.asset_id=a.id AND p.version_no=a.current_version
                           AND p.scope='SYSTEM' AND p.status='PENDING_REVIEW' LIMIT 1) system_request_id,
                        CASE a.case_kind WHEN 'DRAFT' THEN d.case_no ELSE c.case_no END case_no,
+                       CASE a.case_kind WHEN 'DRAFT' THEN d.case_title ELSE c.case_title END case_title,
                        CASE a.case_kind WHEN 'DRAFT' THEN d.version_no ELSE c.version END case_version,
                        CASE WHEN a.case_kind='FORMAL' AND (c.case_status <> 'SUBMITTED'
                            OR c.deprecated_at IS NOT NULL) THEN 1 ELSE 0 END case_unavailable
@@ -1197,7 +1201,7 @@ public class AutomationAssetService {
         boolean caseMissing = caseVersion == null;
         int sourceCaseVersion = rs.getInt("source_case_version");
         return new Asset(rs.getLong("id"), rs.getLong("project_id"), rs.getString("case_kind"),
-                rs.getLong("case_id"), rs.getString("case_no"), rs.getString("status"),
+                rs.getLong("case_id"), rs.getString("case_no"), rs.getString("case_title"), rs.getString("status"),
                 rs.getInt("current_version"), rs.getInt("latest_version"), rs.getInt("heal_count"),
                 rs.getString("blocked_reason"), rs.getLong("created_by"), sourceCaseVersion,
                 caseMissing ? 0 : caseVersion, caseMissing || sourceCaseVersion != caseVersion, caseMissing,
@@ -1282,45 +1286,17 @@ public class AutomationAssetService {
         if (caseNo == null || caseNo.isBlank()) throw new BusinessException("归属用例缺少编号");
         if (!caseNo.equals(text(mapping, "caseNo"))) throw new BusinessException("执行映射的 caseNo 与归属用例不一致");
         LogAssertionPolicy.validateMapping(mapping, "API".equals(type));
+        validateCommonMappingMetadata(mapping);
         if ("API".equals(type)) return canonicalApi(mapping);
         String page = text(mapping, "page");
         if (page == null || !page.startsWith("/") || page.startsWith("//") || page.length() > 1024)
             throw new BusinessException("页面须为被测站点内的相对路径");
-        if (mapping.has("schemaVersion") && mapping.path("schemaVersion").asInt(-1) != 2)
-            throw new BusinessException("执行映射 schemaVersion 只支持 2；旧映射可以省略该字段");
+        if (mapping.has("schemaVersion") && !Set.of(2, 3).contains(mapping.path("schemaVersion").asInt(-1)))
+            throw new BusinessException("执行映射 schemaVersion 只支持 2 或 3；旧映射可以省略该字段");
         String intent = text(mapping, "intent");
-        if (mapping.path("schemaVersion").asInt(-1) == 2
+        if (Set.of(2, 3).contains(mapping.path("schemaVersion").asInt(-1))
                 && !Set.of("READ", "CREATE", "UPDATE", "DELETE").contains(intent))
-            throw new BusinessException("schemaVersion 2 映射必须声明 READ/CREATE/UPDATE/DELETE 意图");
-        JsonNode runtimeData = mapping.path("runtimeData");
-        if (!runtimeData.isMissingNode()) {
-            if (!runtimeData.isObject() || runtimeData.size() > 50)
-                throw new BusinessException("运行参数契约须为至多 50 项的对象");
-            var names = runtimeData.fields();
-            while (names.hasNext()) {
-                var entry = names.next();
-                String name = entry.getKey();
-                JsonNode rule = entry.getValue();
-                if (!name.matches("[A-Za-z][A-Za-z0-9_]*") || !rule.isObject())
-                    throw new BusinessException("运行参数契约名称或配置无效");
-                rule.fieldNames().forEachRemaining(field -> {
-                    if (!Set.of("required", "minLength", "maxLength", "pattern", "description").contains(field))
-                        throw new BusinessException("运行参数契约含不支持字段：" + field);
-                });
-                int min = rule.has("minLength") ? rule.path("minLength").asInt(-1) : 0;
-                int max = rule.has("maxLength") ? rule.path("maxLength").asInt(-1) : 500;
-                if (rule.has("required") && !rule.path("required").isBoolean()
-                        || rule.has("minLength") && (!rule.path("minLength").isIntegralNumber() || min < 0 || min > 500)
-                        || rule.has("maxLength") && (!rule.path("maxLength").isIntegralNumber() || max < 1 || max > 500)
-                        || min > max || rule.has("description") && (!rule.path("description").isTextual()
-                            || rule.path("description").asText().length() > 200)
-                        || rule.has("pattern") && (!rule.path("pattern").isTextual()
-                            || rule.path("pattern").asText().isBlank() || rule.path("pattern").asText().length() > 128))
-                    throw new BusinessException("运行参数 " + name + " 的契约无效");
-                if (rule.has("pattern")) try { java.util.regex.Pattern.compile(rule.path("pattern").asText()); }
-                catch (java.util.regex.PatternSyntaxException e) { throw new BusinessException("运行参数 " + name + " 的正则无效"); }
-            }
-        }
+            throw new BusinessException("schemaVersion 2/3 映射必须声明 READ/CREATE/UPDATE/DELETE 意图");
         JsonNode navigation = mapping.path("navigation");
         if (!navigation.isMissingNode()) {
             String entryPage = text(navigation, "entryPage");
@@ -1480,7 +1456,7 @@ public class AutomationAssetService {
                 throw new BusinessException("断言证据类型无效");
         }
         JsonNode mutationProof = mapping.path("mutationProof");
-        if (mapping.path("schemaVersion").asInt(-1) == 2 && !"READ".equals(intent)) {
+        if (Set.of(2, 3).contains(mapping.path("schemaVersion").asInt(-1)) && !"READ".equals(intent)) {
             JsonNode changeIndexes = mutationProof.path("changeStepIndexes");
             JsonNode assertionIndexes = mutationProof.path("assertionIndexes");
             int submitIndex = mutationProof.path("submitStepIndex").asInt(-1);
@@ -1631,6 +1607,174 @@ public class AutomationAssetService {
         return json;
     }
 
+    /** Metadata shared by UI and API mappings. It is executable contract, not prompt guidance. */
+    private void validateCommonMappingMetadata(JsonNode mapping) {
+        int schemaVersion = mapping.path("schemaVersion").asInt(-1);
+        if (mapping.has("schemaVersion") && schemaVersion != 2 && schemaVersion != 3)
+            throw new BusinessException("执行映射 schemaVersion 只支持 2 或 3；旧映射可以省略该字段");
+        if (mapping.has("regressionTier") && !Set.of("SMOKE", "REGRESSION", "EXTENDED").contains(text(mapping, "regressionTier")))
+            throw new BusinessException("回归层级只能是 SMOKE、REGRESSION 或 EXTENDED");
+        JsonNode runtimeData = mapping.path("runtimeData");
+        if (!runtimeData.isMissingNode()) {
+            if (!runtimeData.isObject() || runtimeData.size() > 50)
+                throw new BusinessException("运行参数契约须为至多 50 项的对象");
+            var names = runtimeData.fields();
+            while (names.hasNext()) {
+                var entry = names.next();
+                String name = entry.getKey();
+                JsonNode rule = entry.getValue();
+                if (!name.matches("[A-Za-z][A-Za-z0-9_]*") || !rule.isObject())
+                    throw new BusinessException("运行参数契约名称或配置无效");
+                rule.fieldNames().forEachRemaining(field -> {
+                    if (!Set.of("required", "minLength", "maxLength", "pattern", "description").contains(field))
+                        throw new BusinessException("运行参数契约含不支持字段：" + field);
+                });
+                int min = rule.has("minLength") ? rule.path("minLength").asInt(-1) : 0;
+                int max = rule.has("maxLength") ? rule.path("maxLength").asInt(-1) : 500;
+                if (rule.has("required") && !rule.path("required").isBoolean()
+                        || rule.has("minLength") && (!rule.path("minLength").isIntegralNumber() || min < 0 || min > 500)
+                        || rule.has("maxLength") && (!rule.path("maxLength").isIntegralNumber() || max < 1 || max > 500)
+                        || min > max || rule.has("description") && (!rule.path("description").isTextual()
+                            || rule.path("description").asText().length() > 200)
+                        || rule.has("pattern") && (!rule.path("pattern").isTextual()
+                            || rule.path("pattern").asText().isBlank() || rule.path("pattern").asText().length() > 128))
+                    throw new BusinessException("运行参数 " + name + " 的契约无效");
+                if (rule.has("pattern")) try { java.util.regex.Pattern.compile(rule.path("pattern").asText()); }
+                catch (java.util.regex.PatternSyntaxException e) { throw new BusinessException("运行参数 " + name + " 的正则无效"); }
+            }
+        }
+
+        JsonNode expected = mapping.path("expectedOutcomes");
+        Set<String> expectedIds = new HashSet<>();
+        if (!expected.isMissingNode()) {
+            if (!expected.isArray() || expected.isEmpty() || expected.size() > 100)
+                throw new BusinessException("预期条目须为 1-100 项");
+            for (JsonNode item : expected) {
+                String id = text(item, "id");
+                String title = text(item, "title");
+                String automation = item.has("automation") ? text(item, "automation") : "REQUIRED";
+                if (!item.isObject() || id == null || !id.matches("[A-Za-z][A-Za-z0-9._:-]{0,63}")
+                        || !expectedIds.add(id) || title == null || title.isBlank() || title.length() > 500
+                        || !Set.of("REQUIRED", "MANUAL", "NOT_APPLICABLE").contains(automation)
+                        || item.has("sourceRef") && (text(item, "sourceRef") == null || text(item, "sourceRef").length() > 256))
+                    throw new BusinessException("预期条目编号、内容、来源或自动化要求无效");
+            }
+            Set<String> mainRefs = new HashSet<>();
+            for (JsonNode assertion : mapping.path("assertions")) {
+                if (!assertion.has("expectedRef")) continue;
+                String ref = text(assertion, "expectedRef");
+                if (ref == null || !expectedIds.contains(ref)) throw new BusinessException("主断言引用了不存在的预期条目");
+                mainRefs.add(ref);
+                if (assertion.has("stepIndex") && (!assertion.path("stepIndex").isIntegralNumber()
+                        || assertion.path("stepIndex").asInt(-1) < 0
+                        || assertion.path("stepIndex").asInt() >= mapping.path("steps").size()))
+                    throw new BusinessException("主断言归因步骤序号无效");
+            }
+            for (JsonNode rule : mapping.path("logAssertions")) if (rule.has("expectedRef")
+                    && !expectedIds.contains(text(rule, "expectedRef")))
+                throw new BusinessException("日志断言引用了不存在的预期条目");
+            for (JsonNode item : expected) if (!item.has("automation") || "REQUIRED".equals(text(item, "automation")))
+                if (!mainRefs.contains(text(item, "id")))
+                    throw new BusinessException("必需预期条目 " + text(item, "id") + " 没有主断言；日志不能替代主断言");
+        } else {
+            for (JsonNode assertion : mapping.path("assertions")) if (assertion.has("expectedRef"))
+                throw new BusinessException("声明 expectedRef 前须先定义 expectedOutcomes");
+            for (JsonNode rule : mapping.path("logAssertions")) if (rule.has("expectedRef"))
+                throw new BusinessException("声明 expectedRef 前须先定义 expectedOutcomes");
+        }
+
+        JsonNode refs = mapping.path("knowledgeRefs");
+        if (!refs.isMissingNode()) {
+            if (!refs.isArray() || refs.size() > 100) throw new BusinessException("知识来源引用最多 100 项");
+            for (JsonNode ref : refs) {
+                String kind = text(ref, "type");
+                JsonNode id = ref.path("id");
+                if (!ref.isObject() || !Set.of("CASE", "TOM", "WIKI").contains(kind)
+                        || !(id.isIntegralNumber() && id.asLong() > 0 || id.isTextual() && id.asText().matches("[A-Za-z0-9._:-]{1,128}"))
+                        || ref.has("role") && (text(ref, "role") == null || text(ref, "role").length() > 100))
+                    throw new BusinessException("知识来源引用无效");
+            }
+        }
+
+        JsonNode hints = mapping.path("localeHints");
+        if (!hints.isMissingNode()) {
+            if (!hints.isObject() || hints.isEmpty() || hints.size() > 20)
+                throw new BusinessException("语言指纹须为 1-20 种语言的对象");
+            var locales = hints.fields();
+            while (locales.hasNext()) {
+                var locale = locales.next();
+                JsonNode values = locale.getValue();
+                if (!locale.getKey().matches("[A-Za-z]{2,8}(?:[-_][A-Za-z0-9]{2,8})*")
+                        || !values.isArray() || values.isEmpty() || values.size() > 20)
+                    throw new BusinessException("语言指纹区域或文本列表无效");
+                for (JsonNode value : values) if (!value.isTextual() || value.asText().isBlank() || value.asText().length() > 200)
+                    throw new BusinessException("语言指纹文本无效");
+            }
+        }
+
+        JsonNode policy = mapping.path("executionPolicy");
+        if (!policy.isMissingNode()) {
+            if (!policy.isObject()) throw new BusinessException("执行策略须为对象");
+            policy.fieldNames().forEachRemaining(field -> {
+                if (!Set.of("timeoutMs", "probeRounds", "probeIntervalMs", "probeTotalMs", "stableRounds", "irreversibleConfirm").contains(field))
+                    throw new BusinessException("执行策略含不支持字段：" + field);
+            });
+            int timeout = policy.path("timeoutMs").asInt(120_000);
+            int rounds = policy.path("probeRounds").asInt(5);
+            int total = policy.path("probeTotalMs").asInt(8_000);
+            int stable = policy.path("stableRounds").asInt(2);
+            if (timeout < 10_000 || timeout > 600_000 || rounds < 3 || rounds > 10
+                    || total < 1_000 || total > 60_000 || stable < 1 || stable > 5
+                    || policy.has("irreversibleConfirm") && !policy.path("irreversibleConfirm").isBoolean())
+                throw new BusinessException("执行策略超时、探测轮次或稳定轮次无效");
+            JsonNode intervals = policy.path("probeIntervalMs");
+            if (!intervals.isMissingNode()) {
+                if (!intervals.isArray() || intervals.isEmpty() || intervals.size() > 10)
+                    throw new BusinessException("执行策略探测间隔无效");
+                for (JsonNode value : intervals) if (!value.isIntegralNumber() || value.asInt(-1) < 0 || value.asInt() > 10_000)
+                    throw new BusinessException("执行策略探测间隔须为 0-10000 毫秒");
+            }
+        }
+
+        if (mapping.has("localeNormalization")) {
+            if (!mapping.has("page")) throw new BusinessException("接口映射不能配置页面语言规范化");
+            JsonNode normalization = mapping.path("localeNormalization");
+            String targetLocale = text(normalization, "targetLocale");
+            String settingsPage = text(normalization, "settingsPage");
+            if (!normalization.isObject() || targetLocale == null
+                    || !targetLocale.matches("[A-Za-z]{2,8}(?:[-_][A-Za-z0-9]{2,8})*")
+                    || settingsPage == null || !settingsPage.startsWith("/") || settingsPage.startsWith("//")
+                    || !normalization.path("prepareSteps").isArray() || normalization.path("prepareSteps").isEmpty()
+                    || !normalization.path("preparedAssertion").isObject()
+                    || !normalization.path("restoreByLocale").isObject() || normalization.path("restoreByLocale").isEmpty())
+                throw new BusinessException("语言规范化配置无效");
+            validateLocaleSubflow(mapping, settingsPage, normalization.path("prepareSteps"), normalization.path("preparedAssertion"));
+            var restores = normalization.path("restoreByLocale").fields();
+            while (restores.hasNext()) {
+                var restore = restores.next();
+                JsonNode value = restore.getValue();
+                if (!restore.getKey().matches("(?:\\*|[A-Za-z]{2,8}(?:[-_][A-Za-z0-9]{2,8})*)")
+                        || !value.isObject() || !value.path("steps").isArray() || value.path("steps").isEmpty()
+                        || !value.path("assertion").isObject()) throw new BusinessException("语言恢复路径无效");
+                validateLocaleSubflow(mapping, settingsPage, value.path("steps"), value.path("assertion"));
+            }
+        }
+        if (schemaVersion == 3 && (!mapping.path("runtimeData").isObject()
+                || text(mapping, "regressionTier") == null
+                || !mapping.path("expectedOutcomes").isArray() || mapping.path("expectedOutcomes").isEmpty()
+                || !mapping.path("knowledgeRefs").isArray() || mapping.path("knowledgeRefs").isEmpty()))
+            throw new BusinessException("schemaVersion 3 必须声明 runtimeData、regressionTier、expectedOutcomes 和 knowledgeRefs");
+    }
+
+    private void validateLocaleSubflow(JsonNode source, String page, JsonNode steps, JsonNode assertion) {
+        ObjectNode subflow = mapper.createObjectNode();
+        subflow.put("caseNo", text(source, "caseNo"));
+        subflow.put("page", page);
+        subflow.set("steps", steps);
+        subflow.putArray("assertions").add(assertion);
+        canonical(subflow, text(source, "caseNo"), "UI");
+    }
+
     private static boolean validJsonPath(String path) {
         return path != null && path.length() <= 256
                 && path.matches("\\$(?:\\.[A-Za-z_][A-Za-z0-9_]*|\\[[0-9]{1,4}\\])*");
@@ -1688,6 +1832,19 @@ public class AutomationAssetService {
         if (!locator.isObject() || text(locator, "by") == null || !LOCATORS.contains(text(locator, "by")))
             throw new BusinessException("定位器须包含 by（testId/role/label/placeholder/text/css/nth）");
         String by = text(locator, "by");
+        if (locator.has("semanticKey") && (text(locator, "semanticKey") == null
+                || !text(locator, "semanticKey").matches("[A-Za-z][A-Za-z0-9._:-]{1,127}")))
+            throw new BusinessException("定位器语义键无效");
+        if (locator.has("aliases")) {
+            JsonNode aliases = locator.path("aliases");
+            if (!aliases.isArray() || aliases.size() > 20) throw new BusinessException("定位器别名最多 20 项");
+            for (JsonNode alias : aliases) if (!alias.isTextual() || alias.asText().isBlank() || alias.asText().length() > 200)
+                throw new BusinessException("定位器别名无效");
+        }
+        if (locator.has("controlType") && (text(locator, "controlType") == null || text(locator, "controlType").length() > 50))
+            throw new BusinessException("定位器控件类型无效");
+        if (locator.has("risk") && !Set.of("REVERSIBLE", "IRREVERSIBLE", "BLOCKING").contains(text(locator, "risk")))
+            throw new BusinessException("定位器动作风险无效");
         JsonNode within = locator.path("within");
         if (!within.isMissingNode()) {
             if (!allowFallback || within.has("within") || within.has("fallback"))
@@ -1702,12 +1859,27 @@ public class AutomationAssetService {
         } else {
             String value = text(locator, "value");
             if (value == null || value.isBlank() || value.length() > 500) throw new BusinessException("定位值不能为空或过长");
+            if ("textRegex".equals(by)) try { java.util.regex.Pattern.compile(value); }
+            catch (java.util.regex.PatternSyntaxException e) { throw new BusinessException("文本正则定位器无效"); }
         }
         JsonNode fallback = locator.path("fallback");
         if (!fallback.isMissingNode()) {
             if (!allowFallback || !fallback.isArray() || fallback.isEmpty() || fallback.size() > 4)
                 throw new BusinessException("定位备用链最多 4 个且不能嵌套");
             for (JsonNode candidate : fallback) validateLocator(candidate, false);
+        }
+        JsonNode localized = locator.path("localizedFallbacks");
+        if (!localized.isMissingNode()) {
+            if (!allowFallback || !localized.isObject() || localized.size() > 20)
+                throw new BusinessException("多语言定位变体无效或嵌套过深");
+            var variants = localized.fields();
+            while (variants.hasNext()) {
+                var variant = variants.next();
+                if (!variant.getKey().matches("(?:\\*|[A-Za-z]{2,8}(?:[-_][A-Za-z0-9]{2,8})*)")
+                        || !variant.getValue().isArray() || variant.getValue().size() > 10)
+                    throw new BusinessException("多语言定位变体区域或数量无效");
+                for (JsonNode candidate : variant.getValue()) validateLocator(candidate, false);
+            }
         }
     }
 

@@ -23,11 +23,11 @@ export const localDesignRules = {
   mode: 'LOCAL_ONLY',
   stages: ['理解需求与澄清阻断问题', '生成测试点和覆盖计划', '按测试点设计独立用例', '逐条质检并保存本地草稿'],
   columns: ['用例名称', '所属模块', '标签', '前置条件', '备注', '步骤描述', '预期结果'],
-  sourcePolicy: '仅使用本次用户提供的需求、明确澄清及实际观察到的页面/API；没有 Work 的 TOM、Wiki、正式用例和审核规则。未证实的界面词、状态与业务规则必须标成待确认。',
+  sourcePolicy: '仅使用本次用户提供的需求、明确澄清及实际观察到的页面/API；没有 AITestWork 的 TOM、Wiki、正式用例和审核规则。未证实的界面词、状态与业务规则必须标成待确认。',
   independence: '每条用例都能单独执行；前置条件说明可独立准备的账号、数据与初始状态，或在本条步骤中完成准备。不能依赖上一条用例的结果。',
   steps: '从已确认入口按真实顺序写，每一步是一项可执行动作；预期结果使用同序号，写该步后可观察的页面、记录或外部结果。',
   coverage: '根据主流程、分支、等价类、边界、异常、状态、权限、并发和幂等设计必要场景；涉及表单时，依据需求和实际页面确认每个业务必填条件，设计其他输入有效而单项留空的独立校验场景，并核对错误提示和未生成成功记录。未确认的必填规则标待确认，未执行不得报告完整覆盖。一条完整流程可覆盖多个测试点，不能机械地每点一例。',
-  storage: '本地草稿与执行映射仅保存在本机 DSH 数据目录；不自动写入 Work，也不代表通过 Work 审核。',
+  storage: '本地草稿与执行映射仅保存在本机 DSH 数据目录；不自动写入 AITestWork，也不代表通过 AITestWork 审核。',
 }
 
 function requireText(value: unknown, label: string): string {
@@ -51,16 +51,130 @@ function numbered(value: string): string[] {
     })
 }
 
+function validateLocatorSpec(spec: any, depth = 0): void {
+  if (!spec || typeof spec !== 'object' || depth > 3
+      || !['testId', 'role', 'label', 'placeholder', 'text', 'textPrefix', 'textRegex', 'css', 'nth'].includes(spec.by)
+      || Object.keys(spec).some(key => !['by', 'value', 'name', 'base', 'index', 'fallback', 'within',
+        'semanticKey', 'aliases', 'localizedFallbacks', 'controlType', 'risk', 'locator', 'expected', 'match', 'timeout',
+        'waitBefore', 'state', 'evidence', 'expectedRef', 'stepIndex'].includes(key))) throw new Error('定位器结构无效')
+  if (spec.value !== undefined && (typeof spec.value !== 'string' || spec.value.length > 500)) throw new Error('定位器 value 无效')
+  if (spec.semanticKey !== undefined && (typeof spec.semanticKey !== 'string'
+      || !/^[A-Za-z][A-Za-z0-9._:-]{1,127}$/.test(spec.semanticKey))) throw new Error('定位器语义键无效')
+  if (spec.aliases !== undefined && (!Array.isArray(spec.aliases) || spec.aliases.length > 20
+      || spec.aliases.some((item: unknown) => typeof item !== 'string' || !item.trim() || item.length > 200)))
+    throw new Error('定位器别名须为至多 20 个非空文本')
+  if (spec.controlType !== undefined && (typeof spec.controlType !== 'string' || spec.controlType.length > 50))
+    throw new Error('定位器控件类型无效')
+  if (spec.risk !== undefined && !['REVERSIBLE', 'IRREVERSIBLE', 'BLOCKING'].includes(spec.risk))
+    throw new Error('定位器动作风险级别无效')
+  if (spec.within) validateLocatorSpec(spec.within, depth + 1)
+  if (spec.fallback !== undefined) {
+    if (!Array.isArray(spec.fallback) || spec.fallback.length > 4) throw new Error('定位器 fallback 最多 4 个')
+    spec.fallback.forEach((item: unknown) => validateLocatorSpec(item, depth + 1))
+  }
+  if (spec.localizedFallbacks !== undefined) {
+    const entries = Object.entries(spec.localizedFallbacks)
+    if (!spec.localizedFallbacks || typeof spec.localizedFallbacks !== 'object' || Array.isArray(spec.localizedFallbacks)
+        || entries.length > 20 || entries.some(([locale, locators]) => !/^(\*|[a-zA-Z]{2,8}(?:[-_][a-zA-Z0-9]{2,8})*)$/.test(locale)
+          || !Array.isArray(locators) || locators.length > 10)) throw new Error('多语言定位变体无效')
+    for (const [, locators] of entries) for (const item of locators as unknown[]) validateLocatorSpec(item, depth + 1)
+  }
+}
+
 export function validateLocalMapping(mapping: Mapping): void {
   if (!mapping || typeof mapping !== 'object' || typeof mapping.page !== 'string' || !mapping.page.startsWith('/')
       || mapping.page.startsWith('//') || !Array.isArray(mapping.steps) || mapping.steps.length === 0
       || mapping.steps.length > 100 || !Array.isArray(mapping.assertions) || mapping.assertions.length === 0
       || mapping.assertions.length > 30) throw new Error('本地 UI 映射需要站内页面、1–100 个步骤和 1–30 个断言')
-  if (mapping.schemaVersion !== undefined && mapping.schemaVersion !== 2) {
-    throw new Error('执行映射 schemaVersion 只支持 2；旧映射可以省略该字段')
+  if (mapping.schemaVersion !== undefined && ![2, 3].includes(mapping.schemaVersion)) {
+    throw new Error('执行映射 schemaVersion 只支持 2 或 3；旧映射可以省略该字段')
   }
-  if (mapping.schemaVersion === 2 && !['READ', 'CREATE', 'UPDATE', 'DELETE'].includes(mapping.intent || '')) {
-    throw new Error('schemaVersion 2 映射必须声明 READ/CREATE/UPDATE/DELETE 意图')
+  if ((mapping.schemaVersion === 2 || mapping.schemaVersion === 3)
+      && !['READ', 'CREATE', 'UPDATE', 'DELETE'].includes(mapping.intent || '')) {
+    throw new Error('schemaVersion 2/3 映射必须声明 READ/CREATE/UPDATE/DELETE 意图')
+  }
+  if (mapping.regressionTier !== undefined && !['SMOKE', 'REGRESSION', 'EXTENDED'].includes(mapping.regressionTier))
+    throw new Error('回归层级只能是 SMOKE、REGRESSION 或 EXTENDED')
+  if (mapping.localeHints !== undefined) {
+    const entries = Object.entries(mapping.localeHints)
+    if (!mapping.localeHints || typeof mapping.localeHints !== 'object' || Array.isArray(mapping.localeHints)
+        || entries.length > 20 || entries.some(([locale, hints]) => !/^[a-zA-Z]{2,8}(?:[-_][a-zA-Z0-9]{2,8})*$/.test(locale)
+          || !Array.isArray(hints) || hints.length < 1 || hints.length > 20
+          || hints.some(hint => typeof hint !== 'string' || !hint.trim() || hint.length > 200))) {
+      throw new Error('语言指纹须为至多 20 种语言、每种 1-20 个短文本')
+    }
+  }
+  if (mapping.localeNormalization !== undefined) {
+    const normalization = mapping.localeNormalization
+    if (!normalization || typeof normalization !== 'object' || Array.isArray(normalization)
+        || Object.keys(normalization).some(key => !['targetLocale', 'settingsPage', 'prepareSteps', 'preparedAssertion', 'restoreByLocale'].includes(key))
+        || typeof normalization.targetLocale !== 'string'
+        || !/^[a-zA-Z]{2,8}(?:[-_][a-zA-Z0-9]{2,8})*$/.test(normalization.targetLocale)
+        || typeof normalization.settingsPage !== 'string' || !normalization.settingsPage.startsWith('/')
+        || !Array.isArray(normalization.prepareSteps) || normalization.prepareSteps.length < 1
+        || !normalization.preparedAssertion || typeof normalization.restoreByLocale !== 'object'
+        || Array.isArray(normalization.restoreByLocale) || Object.keys(normalization.restoreByLocale).length < 1) {
+      throw new Error('语言规范化配置无效；必须显式提供目标语言、设置页、准备动作和逐语言恢复路径')
+    }
+    validateLocalMapping({ caseNo: `${mapping.caseNo}-locale-prepare`, page: normalization.settingsPage,
+      steps: normalization.prepareSteps, assertions: [normalization.preparedAssertion] })
+    for (const [locale, restore] of Object.entries(normalization.restoreByLocale)) {
+      if (!/^(\*|[a-zA-Z]{2,8}(?:[-_][a-zA-Z0-9]{2,8})*)$/.test(locale) || !restore
+          || !Array.isArray(restore.steps) || restore.steps.length < 1 || !restore.assertion) {
+        throw new Error('语言恢复路径无效')
+      }
+      validateLocalMapping({ caseNo: `${mapping.caseNo}-locale-restore`, page: normalization.settingsPage,
+        steps: restore.steps, assertions: [restore.assertion] })
+    }
+  }
+  if (mapping.expectedOutcomes !== undefined) {
+    if (!Array.isArray(mapping.expectedOutcomes) || mapping.expectedOutcomes.length < 1 || mapping.expectedOutcomes.length > 100)
+      throw new Error('预期条目须为 1-100 项')
+    const ids = new Set<string>()
+    for (const item of mapping.expectedOutcomes) {
+      if (!item || typeof item.id !== 'string' || !/^[A-Za-z][A-Za-z0-9._:-]{0,63}$/.test(item.id)
+          || ids.has(item.id) || typeof item.title !== 'string' || !item.title.trim() || item.title.length > 500
+          || (item.sourceRef !== undefined && (typeof item.sourceRef !== 'string' || item.sourceRef.length > 500))
+          || (item.automation !== undefined && !['REQUIRED', 'MANUAL', 'NOT_APPLICABLE'].includes(item.automation)))
+        throw new Error('预期条目结构无效或 ID 重复')
+      ids.add(item.id)
+    }
+    for (const assertion of mapping.assertions) if (assertion.expectedRef !== undefined && !ids.has(assertion.expectedRef))
+      throw new Error(`断言引用了不存在的预期条目：${assertion.expectedRef}`)
+    for (const assertion of mapping.assertions) if (assertion.stepIndex !== undefined
+        && (!Number.isInteger(assertion.stepIndex) || assertion.stepIndex < 0 || assertion.stepIndex >= mapping.steps.length))
+      throw new Error('断言归因步骤序号无效')
+    for (const rule of mapping.logAssertions || []) if (rule.expectedRef !== undefined && !ids.has(rule.expectedRef))
+      throw new Error(`日志断言引用了不存在的预期条目：${rule.expectedRef}`)
+    for (const item of mapping.expectedOutcomes.filter(item => (item.automation || 'REQUIRED') === 'REQUIRED'))
+      if (!mapping.assertions.some(assertion => assertion.expectedRef === item.id))
+        throw new Error(`必需预期条目 ${item.id} 没有主断言；日志不能替代主断言`)
+  } else if (mapping.assertions.some(assertion => assertion.expectedRef !== undefined)
+      || (mapping.logAssertions || []).some(rule => rule.expectedRef !== undefined)) {
+    throw new Error('声明 expectedRef 前须先定义 expectedOutcomes')
+  }
+  if (mapping.knowledgeRefs !== undefined && (!Array.isArray(mapping.knowledgeRefs) || mapping.knowledgeRefs.length > 100
+      || mapping.knowledgeRefs.some(item => !item || !['CASE', 'TOM', 'WIKI'].includes(item.type)
+        || !['string', 'number'].includes(typeof item.id) || !String(item.id).trim()
+        || (item.role !== undefined && (typeof item.role !== 'string' || item.role.length > 200)))))
+    throw new Error('知识来源引用无效')
+  if (mapping.schemaVersion === 3 && (!mapping.runtimeData || !mapping.regressionTier
+      || !mapping.expectedOutcomes?.length || !mapping.knowledgeRefs?.length))
+    throw new Error('schemaVersion 3 必须声明 runtimeData、regressionTier、expectedOutcomes 和 knowledgeRefs')
+  if (mapping.executionPolicy !== undefined) {
+    const policy = mapping.executionPolicy
+    if (!policy || typeof policy !== 'object' || Array.isArray(policy)
+        || Object.keys(policy).some(key => !['timeoutMs', 'probeRounds', 'probeIntervalMs', 'probeTotalMs', 'stableRounds', 'irreversibleConfirm'].includes(key))
+        || (policy.timeoutMs !== undefined && (!Number.isInteger(policy.timeoutMs) || policy.timeoutMs < 10_000 || policy.timeoutMs > 600_000))
+        || (policy.probeRounds !== undefined && (!Number.isInteger(policy.probeRounds) || policy.probeRounds < 3 || policy.probeRounds > 10))
+        || (policy.probeIntervalMs !== undefined && (!Array.isArray(policy.probeIntervalMs)
+          || policy.probeIntervalMs.length < 1 || policy.probeIntervalMs.length > 10
+          || policy.probeIntervalMs.some((value: unknown) => !Number.isInteger(value) || (value as number) < 0 || (value as number) > 10_000)))
+        || (policy.probeTotalMs !== undefined && (!Number.isInteger(policy.probeTotalMs) || policy.probeTotalMs < 1_000 || policy.probeTotalMs > 60_000))
+        || (policy.stableRounds !== undefined && (!Number.isInteger(policy.stableRounds) || policy.stableRounds < 1 || policy.stableRounds > 5))
+        || (policy.irreversibleConfirm !== undefined && typeof policy.irreversibleConfirm !== 'boolean')) {
+      throw new Error('执行策略无效：timeoutMs 10-600秒，probeRounds 3-10，probeIntervalMs 每项 0-10秒，probeTotalMs 1-60秒，stableRounds 1-5')
+    }
   }
   if (mapping.runtimeData !== undefined) {
     const entries = Object.entries(mapping.runtimeData)
@@ -113,6 +227,7 @@ export function validateLocalMapping(mapping: Mapping): void {
     }
     if (!['click', 'fill', 'press', 'select', 'check', 'uncheck', 'waitFor', 'scroll', 'drag'].includes(step.type)
         || !step.locator || typeof step.locator !== 'object') throw new Error('本地 UI 映射步骤无效')
+    validateLocatorSpec(step.locator)
     if (step.type === 'fill' || step.type === 'select') {
       const negativeClear = step.type === 'fill' && mapping.uiCoverage?.role === 'NEGATIVE'
         && mapping.uiCoverage.fieldStepIndex === mapping.steps.indexOf(step) && step.data === ''
@@ -137,13 +252,14 @@ export function validateLocalMapping(mapping: Mapping): void {
     if (!assertion || typeof assertion !== 'object' || !(assertion.locator || assertion).by) {
       throw new Error('本地 UI 映射断言无效')
     }
+    validateLocatorSpec(assertion.locator || assertion)
     if (assertion.state && !['visible', 'hidden'].includes(assertion.state)) throw new Error('断言状态无效')
     if (assertion.state === 'hidden' && assertion.expected !== undefined) throw new Error('隐藏断言不能检查文本')
     if (assertion.evidence !== undefined && !['STATE', 'RESULT', 'MESSAGE'].includes(assertion.evidence)) {
       throw new Error('断言证据类型无效')
     }
   }
-  if (mapping.schemaVersion === 2 && mapping.intent !== 'READ') {
+  if ((mapping.schemaVersion === 2 || mapping.schemaVersion === 3) && mapping.intent !== 'READ') {
     const proof = mapping.mutationProof
     if (!proof || !Array.isArray(proof.changeStepIndexes) || !Array.isArray(proof.assertionIndexes)
         || !Number.isInteger(proof.submitStepIndex) || proof.assertionIndexes.length < 1

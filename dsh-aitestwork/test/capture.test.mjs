@@ -121,7 +121,7 @@ test('active UI and passive recorder share a page; remote evidence upload can re
   }
 })
 
-test('passive local capture stops without contacting Hub or uploading evidence', async () => {
+test('passive local capture stops without contacting AITestWork or uploading evidence', async () => {
   const root = await mkdtemp(join(tmpdir(), 'aitest-capture-local-'))
   const previous = globalThis.fetch
   const calls = []
@@ -139,6 +139,8 @@ test('passive local capture stops without contacting Hub or uploading evidence',
     const start = await runtime.startLocal(binding, 2, 'https://example.test/')
     const result = await runtime.stopLocal(binding, 2, start.sessionId)
     assert.equal(result.status, 'LOCAL_ONLY')
+    assert.equal(result.captureState, 'CLOSED')
+    assert.equal(result.stillOpen, false)
     assert.equal(result.eventCount, 1)
     assert.equal(result.browserWindowClosed, true)
     assert.equal(stopped, true)

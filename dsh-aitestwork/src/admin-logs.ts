@@ -8,6 +8,10 @@ import type { Browser, Page } from 'playwright-core'
 type Reply = { status: number; contentType: string; range: string; text: string; truncated: boolean; bytesBase64?: string }
 export interface LogTransport { get(path: string, range?: string): Promise<Reply>; close(): Promise<void> }
 type Checkpoint = { instanceId: string; offset: number; anchorStart: number; anchor: string; createdAt: string }
+export type LogScanOptions = { tailBytes?: number; maxLines?: number }
+const CHECKPOINT_TTL_MS = 30 * 60_000
+const DEFAULT_SCAN_BYTES = 262_144
+const MAX_SCAN_BYTES = 2_097_152
 class LogError extends Error {
   constructor(readonly code: string) { super(code) }
 }
@@ -45,20 +49,22 @@ export class AdminLogRuntime {
   private platformUrl?: string
   private loginUrl?: string
   get baseUrl(): string | undefined { return this.platformUrl }
-  configure(platformUrl: string, loginUrl = platformUrl) {
-    const platform = new URL(platformUrl)
-    const login = new URL(loginUrl)
-    for (const url of [platform, login]) if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new LogError('INVALID_PLATFORM_URL')
-    if (platform.origin !== login.origin) throw new LogError('LOGIN_ORIGIN_MISMATCH')
-    const base = platform.href.replace(/\/$/, '')
-    if (this.platformUrl && (this.platformUrl !== base || this.loginUrl !== login.href)) throw new LogError('LOG_PLATFORM_CHANGED_DISCONNECT_FIRST')
-    this.platformUrl = base
-    this.loginUrl = login.href
-  }
   constructor(transport?: LogTransport, private readonly evidenceRoot = join(homedir(), '.dsh', 'aitestwork-log-evidence'),
     platformUrl?: string) {
     this.transport = transport
     if (platformUrl) this.configure(platformUrl)
+  }
+  configure(platformUrl: string, loginUrl = platformUrl) {
+    const platform = new URL(platformUrl)
+    const login = new URL(loginUrl)
+    for (const url of [platform, login]) if (!['http:', 'https:'].includes(url.protocol)
+        || url.username || url.password || url.search || url.hash) throw new LogError('INVALID_PLATFORM_URL')
+    if (platform.origin !== login.origin) throw new LogError('LOGIN_ORIGIN_MISMATCH')
+    const base = platform.href.replace(/\/$/, '')
+    if (this.platformUrl && (this.platformUrl !== base || this.loginUrl !== login.href))
+      throw new LogError('LOG_PLATFORM_CHANGED_DISCONNECT_FIRST')
+    this.platformUrl = base
+    this.loginUrl = login.href
   }
   useTarget(targetUrl: string) {
     const target = new URL(targetUrl)
@@ -91,12 +97,16 @@ export class AdminLogRuntime {
                 headers: { Accept: requestedRange ? 'text/plain' : 'application/json', ...(requestedRange ? { Range: requestedRange } : {}) },
                 signal: AbortSignal.timeout(15_000) })
               const reader = response.body?.getReader()
+              const requested = requestedRange?.match(/^bytes=(?:-(\d+)|\d+-(\d+))$/)
+              const readLimit = requested
+                ? Math.min(2097152, requested[1] ? Number(requested[1]) : Number(requested[2]) + 1)
+                : 262144
               const parts: Uint8Array[] = []; let bytes = 0; let truncated = false
               try {
                 while (reader) {
                   const { done, value } = await reader.read(); if (done) break
                   bytes += value.byteLength
-                  if (bytes > 262144) { truncated = true; await reader.cancel(); break }
+                  if (bytes > readLimit) { truncated = true; await reader.cancel(); break }
                   parts.push(value)
                 }
               } finally { reader?.releaseLock() }
@@ -137,7 +147,7 @@ export class AdminLogRuntime {
   async checkpoint(instanceId: string) {
     instance(instanceId)
     if (!this.transport) throw new LogError('CONNECT_FIRST')
-    for (const [id, saved] of this.checkpoints) if (Date.now() - Date.parse(saved.createdAt) > 600_000) this.checkpoints.delete(id)
+    for (const [id, saved] of this.checkpoints) if (Date.now() - Date.parse(saved.createdAt) > CHECKPOINT_TTL_MS) this.checkpoints.delete(id)
     if (this.checkpoints.size >= 100) throw new LogError('TOO_MANY_OPEN_CHECKPOINTS')
     const r = await this.transport.get(`/instances/${instanceId}/actuator/logfile`, 'bytes=-1024')
     const meta = range(r)
@@ -146,53 +156,94 @@ export class AdminLogRuntime {
     this.checkpoints.set(checkpointId, { instanceId, offset: meta.total, anchorStart: meta.start,
       anchor: payload(r).toString('base64'), createdAt: new Date().toISOString() })
     return { checkpointId, instanceId, offset: meta.total, createdAt: this.checkpoints.get(checkpointId)!.createdAt,
-      message: '现在执行测试动作，再用唯一 requestId/业务ID检查新增日志。此检查点不包含历史匹配。' }
+      expiresAt: new Date(Date.now() + CHECKPOINT_TTL_MS).toISOString(),
+      reusable: true,
+      message: '现在执行测试动作，可基于同一检查点进行多轮断言；完成后显式丢弃或断开日志会话。' }
   }
-  async assertContains(checkpointId: string, correlation: string, expected: string, timeoutMs = 15_000) {
+  async assertContains(checkpointId: string, correlation: string, expected: string, timeoutMs = 15_000,
+    options: LogScanOptions = {}) {
     if (this.busy.has(checkpointId)) throw new LogError('LOG_ASSERTION_BUSY')
     const c = this.checkpoints.get(checkpointId)
     if (!c || !this.transport) throw new LogError('CHECKPOINT_NOT_FOUND')
-    if (Date.now() - Date.parse(c.createdAt) > 600_000) throw new LogError('CHECKPOINT_EXPIRED')
+    if (Date.now() - Date.parse(c.createdAt) > CHECKPOINT_TTL_MS) throw new LogError('CHECKPOINT_EXPIRED')
     if (!correlation || correlation.length < 4 || correlation.length > 256 || /[\r\n]/.test(correlation)
       || !expected.trim() || expected.length > 512 || /[\r\n]/.test(expected)) throw new LogError('INVALID_ASSERTION')
     if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 60_000) throw new LogError('INVALID_TIMEOUT')
+    let tailBytes = options.tailBytes ?? DEFAULT_SCAN_BYTES
+    let maxLines = options.maxLines ?? 20_000
+    if (!Number.isInteger(tailBytes) || tailBytes < 1024 || tailBytes > MAX_SCAN_BYTES) throw new LogError('INVALID_TAIL_BYTES')
+    if (!Number.isInteger(maxLines) || maxLines < 1 || maxLines > 50_000) throw new LogError('INVALID_MAX_LINES')
     this.busy.add(checkpointId)
     const started = Date.now(); let result = 'INCONCLUSIVE'; let reason = ''; let match = ''; let checkedBytes = 0
+    let observedTotalBytes = 0; let scannedStart = c.offset; let scannedEnd = c.offset - 1; let complete = false
     try {
       do {
-        const r = await this.transport.get(`/instances/${c.instanceId}/actuator/logfile`, `bytes=${c.anchorStart}-${c.anchorStart + 262143}`)
+        const r = await this.transport.get(`/instances/${c.instanceId}/actuator/logfile`, `bytes=${c.anchorStart}-${c.anchorStart + tailBytes - 1}`)
         const meta = range(r)
         const data = payload(r); const anchor = Buffer.from(c.anchor, 'base64')
         if (meta.total < c.offset || meta.start !== c.anchorStart || !data.subarray(0, anchor.length).equals(anchor)) throw new LogError('LOG_ROTATED_OR_CHANGED')
-        if (meta.end !== meta.total - 1) throw new LogError('LOG_WINDOW_TOO_LARGE')
         const fresh = data.subarray(c.offset - c.anchorStart).toString('utf8')
         checkedBytes = data.length - (c.offset - c.anchorStart)
+        observedTotalBytes = meta.total - c.offset
+        scannedEnd = meta.end
+        complete = meta.end === meta.total - 1
+        const allCompleteLines = fresh.split('\n').slice(0, -1)
+        const lineLimited = allCompleteLines.length > maxLines
+        const lines = lineLimited ? allCompleteLines.slice(0, maxLines) : allCompleteLines
         // Only a complete new line with BOTH values may satisfy this positive assertion.
-        match = fresh.split('\n').slice(0, -1).find(line => {
+        match = lines.find(line => {
           const escaped = correlation.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
           return new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`).test(line) && line.includes(expected)
         }) || ''
         if (match) { result = 'PASS'; reason = 'CORRELATED_NEW_LOG_MATCH'; break }
-        if (Date.now() - started >= timeoutMs) { result = 'FAIL'; reason = 'EXPECTED_EVENT_NOT_OBSERVED_WITHIN_WINDOW'; break }
+        if (!complete || lineLimited) {
+          if (!complete && options.tailBytes === undefined && tailBytes < MAX_SCAN_BYTES) {
+            tailBytes = Math.min(MAX_SCAN_BYTES, Math.max(tailBytes * 2, observedTotalBytes + 1024))
+            continue
+          }
+          if (lineLimited && options.maxLines === undefined && maxLines < 50_000) {
+            maxLines = Math.min(50_000, maxLines * 2)
+            continue
+          }
+          result = 'INCONCLUSIVE'; reason = !complete ? 'LOG_SCAN_INCOMPLETE_BYTES' : 'LOG_SCAN_INCOMPLETE_LINES'; break
+        }
+        if (Date.now() - started >= timeoutMs) { result = 'FAIL'; reason = 'EXPECTED_EVENT_NOT_OBSERVED_AFTER_COMPLETE_SCAN'; break }
         await new Promise(resolve => setTimeout(resolve, Math.min(500, timeoutMs - (Date.now() - started))))
       } while (true)
     } catch (error) { reason = error instanceof LogError ? error.code : 'LOG_READ_FAILED' }
-    finally { this.busy.delete(checkpointId); this.checkpoints.delete(checkpointId) }
+    finally { this.busy.delete(checkpointId) }
     const evidenceId = randomUUID()
     const evidence = { kind: 'ADMIN_LOG_ASSERTION', evidenceId, checkpointId, instanceId: c.instanceId,
-      platformPath: this.baseUrl ? new URL(this.baseUrl).pathname : undefined, startedAt: c.createdAt, completedAt: new Date().toISOString(),
+      platformPath: this.baseUrl ? new URL(this.baseUrl).pathname : undefined,
+      startedAt: c.createdAt, completedAt: new Date().toISOString(),
       rule: { type: 'NEW_LINE_CONTAINS', correlation: redact(correlation), expected: redact(expected) },
-      result, reason, checkedBytes, matchedLine: redact(match).slice(0, 2000), matchedLineExcerptTruncated: redact(match).length > 2000,
+      result, reason, checkedBytes, observedTotalBytes, completeScan: complete,
+      scanRange: { start: scannedStart, end: scannedEnd }, maxLines, tailBytes,
+      suggestedTailBytes: !complete ? Math.min(MAX_SCAN_BYTES, Math.max(tailBytes * 2, observedTotalBytes + 1024)) : undefined,
+      suggestedMaxLines: reason === 'LOG_SCAN_INCOMPLETE_LINES' ? Math.min(50_000, maxLines * 2) : undefined,
+      matchedLine: redact(match).slice(0, 2000), matchedLineExcerptTruncated: redact(match).length > 2000,
       matchedLineSha256: match ? createHash('sha256').update(match).digest('hex') : null, storage: 'LOCAL_ONLY' }
     await mkdir(this.evidenceRoot, { recursive: true, mode: 0o700 })
     const evidencePath = join(this.evidenceRoot, `${evidenceId}.json`)
     await writeFile(evidencePath, JSON.stringify(evidence, null, 2), { mode: 0o600 })
     return { ...evidence, evidencePath, message: '仅日志规则结果，未回写 AITestWork；整条用例还需汇总 UI/API 与其他必需断言。' }
   }
+  async tail(instanceId: string, lines = 200, tailBytes = 262_144) {
+    instance(instanceId)
+    if (!this.transport) throw new LogError('CONNECT_FIRST')
+    if (!Number.isInteger(lines) || lines < 1 || lines > 1000) throw new LogError('INVALID_MAX_LINES')
+    if (!Number.isInteger(tailBytes) || tailBytes < 1024 || tailBytes > MAX_SCAN_BYTES) throw new LogError('INVALID_TAIL_BYTES')
+    const reply = await this.transport.get(`/instances/${instanceId}/actuator/logfile`, `bytes=-${tailBytes}`)
+    const meta = range(reply)
+    const text = redact(payload(reply).toString('utf8')).split('\n').slice(-lines - 1, -1).join('\n')
+    return { instanceId, lines, requestedTailBytes: tailBytes, checkedBytes: payload(reply).length,
+      range: { start: meta.start, end: meta.end, total: meta.total }, text, mode: 'READ_ONLY', checkpointConsumed: false }
+  }
   discard(checkpointId: string) { this.checkpoints.delete(checkpointId) }
   async close() {
     await this.transport?.close().catch(() => undefined)
     await this.browser?.close().catch(() => undefined)
-    this.transport = undefined; this.browser = undefined; this.page = undefined; this.targetOrigin = undefined; this.platformUrl = undefined; this.loginUrl = undefined; this.checkpoints.clear()
+    this.transport = undefined; this.browser = undefined; this.page = undefined; this.targetOrigin = undefined
+    this.platformUrl = undefined; this.loginUrl = undefined; this.checkpoints.clear()
   }
 }

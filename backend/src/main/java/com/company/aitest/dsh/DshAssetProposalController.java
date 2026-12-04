@@ -62,7 +62,8 @@ public class DshAssetProposalController {
     public record TomRequest(Long workSessionId, List<TomItem> nodes) {}
     public record RelationItem(Long fromModelId, String type, Long toModelId, String evidence) {}
     public record RelationRequest(Long workSessionId, List<RelationItem> relations) {}
-    public record LocatorItem(String page, String control, String strategy, String selector, String evidence) {}
+    public record LocatorItem(String page, String control, String strategy, String selector, String evidence,
+            String locale) {}
     public record LocatorRequest(Long workSessionId, String name, List<LocatorItem> locators) {}
 
     @GetMapping("/tom-relation-types")
@@ -220,6 +221,9 @@ public class DshAssetProposalController {
                 throw new BusinessException("控件定位方式无效");
             requireText(item.selector(), 1, 1000, "定位值");
             requireText(item.evidence(), 10, 1000, "定位依据");
+            if (item.locale() != null && !item.locale().isBlank()
+                    && !item.locale().matches("(?i)^[a-z]{2,8}(?:[-_][a-z0-9]{2,8})*$"))
+                throw new BusinessException("定位语言标识无效");
         }
         LocalDateTime now = clock.now();
         String body = json(Map.of("workSessionId", request.workSessionId(), "locators", request.locators()));

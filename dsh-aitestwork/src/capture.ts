@@ -35,6 +35,7 @@ export class CaptureRuntime {
   }
 
   hasActive(): boolean { return this.running.size > 0 }
+  isActive(sessionId: number): boolean { return this.running.has(sessionId) }
 
   windowCloseError(sessionId: number): string | undefined { return this.windowCloseErrors.get(sessionId) }
   windowClosed(sessionId: number): boolean | undefined { return this.windowCloseStatus.get(sessionId) }
@@ -95,7 +96,8 @@ export class CaptureRuntime {
     try { await manager.closeProfileContext(run.start.profileId); this.windowCloseStatus.set(sessionId, true) }
     catch { this.windowCloseStatus.set(sessionId, false); this.windowCloseErrors.set(sessionId, '浏览器窗口回收失败') }
     this.running.delete(sessionId)
-    return { sessionId, status: 'LOCAL_ONLY', eventCount: result.events.length,
+    return { sessionId, status: 'LOCAL_ONLY', captureState: 'CLOSED', stillOpen: false,
+      eventCount: result.events.length,
       networkCount: result.networks.length, screenshotPath: result.videoPath,
       tracePath: result.traceFilePath, screencastPath: result.screencastPath,
       browserWindowClosed: this.windowClosed(sessionId), windowCloseError: this.windowCloseError(sessionId) }

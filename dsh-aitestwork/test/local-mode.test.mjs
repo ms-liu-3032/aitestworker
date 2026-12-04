@@ -18,7 +18,7 @@ const localCase = { title: '点击新增进入填写页面', moduleName: '/记�
   steps: '1. 在记录列表点击新增按钮', expectedResult: '1. 页面显示新增记录填写页面',
   sourceTestPointRefs: ['TP1'], sourceBasis: ['用户提供的需求'] }
 
-test('local rules are available without a Hub binding', async () => {
+test('local rules are available without a AITestWork binding', async () => {
   const tools = new Map()
   const ctx = { tools: { register(tool) { tools.set(tool.name, tool) } },
     commands: { register() {} }, skills: { register() {} }, systemPrompt: { section() {} },
@@ -32,7 +32,7 @@ test('local rules are available without a Hub binding', async () => {
   assert.ok(tools.has('aitestwork_local_save_design'))
 })
 
-test('local tools do not send Hub telemetry even when another mode is bound', async () => {
+test('local tools do not send AITestWork telemetry even when another mode is bound', async () => {
   const events = new Map()
   const ctx = { tools: { register() {} }, commands: { register() {} }, skills: { register() {} },
     systemPrompt: { section() {} }, on(name, handler) { events.set(name, handler) },
@@ -41,7 +41,7 @@ test('local tools do not send Hub telemetry even when another mode is bound', as
   apply(ctx)
   const previousFetch = globalThis.fetch
   let calls = 0
-  globalThis.fetch = async () => { calls++; throw new Error('local telemetry must not call Hub') }
+  globalThis.fetch = async () => { calls++; throw new Error('local telemetry must not call AITestWork') }
   try {
     const result = await events.get('tools/execute')({ name: 'aitestwork_run_local_ui',
       arguments: { targetUrl: 'https://local.example' } }, async () => ({ isError: false }))
@@ -51,7 +51,7 @@ test('local tools do not send Hub telemetry even when another mode is bound', as
 })
 
 test('local designs keep unique case IDs, reject dependent cases and guard updates', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'aitestwork-local-design-'))
+  const root = await mkdtemp(join(tmpdir(), 'aitest-local-design-'))
   const store = new LocalDesignStore(root)
   try {
     const first = await store.save({ requirementText: '列表可新增记录', testPoints: [point], cases: [] })
@@ -80,15 +80,15 @@ test('local designs keep unique case IDs, reject dependent cases and guard updat
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
-test('local Playwright run produces screenshot report and trace without Hub', { skip: !browserInfo }, async () => {
-  const root = await mkdtemp(join(tmpdir(), 'aitestwork-local-ui-'))
+test('local Playwright run produces screenshot report and trace without AITestWork', { skip: !browserInfo }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'aitest-local-ui-'))
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
     response.end(`<!doctype html><title>本地测试</title><button id="add" onclick="document.querySelector('#form').hidden=false">新增</button><div id="form" hidden>新增记录</div>`)
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const previousFetch = globalThis.fetch
-  globalThis.fetch = async () => { throw new Error('local run must not call Hub') }
+  globalThis.fetch = async () => { throw new Error('local run must not call AITestWork') }
   try {
     const runtime = new OfflineAutomation(root)
     const run = await runtime.run({ caseNo: 'LOCAL-DEMO', page: '/',

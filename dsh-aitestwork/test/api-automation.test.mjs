@@ -15,6 +15,21 @@ test('API mapping rejects unsupported methods and invalid assertion indices befo
     assertions: [{ stepIndex: 1, target: 'STATUS', operator: 'EQ', expected: 200 }] }), /无效断言/)
 })
 
+test('API mapping validates runtime data, knowledge provenance and expectation attribution', () => {
+  const attributed = { schemaVersion: 3, caseNo: 'TC-API-CONTRACT', regressionTier: 'SMOKE', runtimeData: {
+    tenantId: { required: true, minLength: 2, maxLength: 20, pattern: '^[A-Z0-9]+$' },
+  }, knowledgeRefs: [{ type: 'TOM', id: 72 }, { type: 'WIKI', id: 'sms-template' }],
+  expectedOutcomes: [{ id: 'e1', title: '查询成功', automation: 'REQUIRED' }],
+  steps: [{ method: 'GET', path: '/tenants/${tenantId}' }],
+  assertions: [{ stepIndex: 0, target: 'STATUS', operator: 'EQ', expected: 200, expectedRef: 'e1' }] }
+  assert.doesNotThrow(() => validateApiMapping(attributed))
+  assert.throws(() => validateApiMapping({ ...attributed,
+    assertions: [{ stepIndex: 0, target: 'STATUS', operator: 'EQ', expected: 200 }] }), /没有主断言/)
+  assert.throws(() => validateApiMapping({ ...attributed,
+    runtimeData: { tenantId: { pattern: '[' } } }), /正则无效/)
+  assert.throws(() => validateApiMapping({ ...attributed, knowledgeRefs: [] }), /schemaVersion 3/)
+})
+
 const binding = { serverUrl: 'https://hub.example', agentToken: 'agent', userToken: 'user', userId: 9, connectionId: 3 }
 const mapping = { caseNo: 'TC-API-1', steps: [
   { method: 'POST', path: '/login', body: { password: '${secret:LOGIN_PASS}' }, extract: { access: '$.token', id: '$.id' } },
@@ -124,7 +139,7 @@ test('failed API assertion is recorded as failure rather than PASS', async () =>
   }
 })
 
-test('API execution still writes an honest local report when Hub writeback is pending', async () => {
+test('API execution still writes an honest local report when AITestWork writeback is pending', async () => {
   const { server, targetUrl } = await fixture()
   const reportRoot = await mkdtemp(join(tmpdir(), 'aitest-api-report-'))
   const originalFetch = globalThis.fetch

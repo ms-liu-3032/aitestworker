@@ -19,9 +19,14 @@ test('full-project selector pages through every asset and preflights injected UI
       { id: 3, assetType: 'API', status: 'VERIFIED', reviewStatus: 'APPROVED', currentVersion: 1 },
     ], total: 3, page: 2, pageSize: 100 }
     else if (path.endsWith('/automation-assets/1/versions/2')) data = { mapping: {
-      caseNo: 'TC-1', page: '/visitor', steps: [
+      caseNo: 'TC-1', page: '/visitor', regressionTier: 'SMOKE', steps: [
         { type: 'fill', locator: { by: 'label', value: '手机号' }, data: '${phone}' }],
       assertions: [{ by: 'text', value: '操作成功' }],
+    } }
+    else if (path.endsWith('/automation-assets/3/versions/1')) data = { mapping: {
+      caseNo: 'TC-3', regressionTier: 'EXTENDED', runtimeData: { tenantId: { required: true } },
+      steps: [{ method: 'GET', path: '/tenants/${tenantId}' }],
+      assertions: [{ stepIndex: 0, target: 'STATUS', operator: 'EQ', expected: 200 }],
     } }
     else throw new Error(`unexpected ${path}`)
     return Response.json({ success: true, data })
@@ -30,11 +35,15 @@ test('full-project selector pages through every asset and preflights injected UI
     const result = await selectProjectAutomationAssets(binding, 5, {}, {})
     assert.deepEqual(result.map(item => item.asset.id), [1, 3])
     assert.match(result[0].preflightError, /phone/)
-    assert.equal(result[1].preflightError, undefined)
+    assert.match(result[1].preflightError, /tenantId/)
     assert.equal(paths.filter(path => path.includes('/page?')).length, 2)
     const injected = await selectProjectAutomationAssets(binding, 5,
-      { phone: 'test-phone', sharedAccount: 'user1' }, {})
+      { phone: 'test-phone', tenantId: 'TENANT-A', sharedAccount: 'user1' }, {})
     assert.equal(injected[0].preflightError, undefined)
+    assert.equal(injected[1].preflightError, undefined)
+    const smoke = await selectProjectAutomationAssets(binding, 5,
+      { phone: 'test-phone', tenantId: 'TENANT-A' }, {}, 'SMOKE')
+    assert.deepEqual(smoke.map(item => item.asset.id), [1])
   } finally { globalThis.fetch = previous }
 })
 

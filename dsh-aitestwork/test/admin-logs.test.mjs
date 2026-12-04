@@ -52,6 +52,8 @@ test('historical success cannot pass; fresh correlated line passes and writes pr
   assert.doesNotMatch(saved, /secret-value|json-secret-value/)
   assert.match(saved, /REDACTED/)
   assert.equal((await stat(result.evidencePath)).mode & 0o777, 0o600)
+  assert.equal((await runtime.assertContains(second.checkpointId, 'request-123', 'SUCCESS', 0)).result, 'PASS')
+  runtime.discard(second.checkpointId)
   await assert.rejects(runtime.assertContains(second.checkpointId, 'request-123', 'SUCCESS', 0), /CHECKPOINT_NOT_FOUND/)
 })
 
@@ -79,8 +81,29 @@ test('rotation, unauthorized, partial reads and oversized windows are inconclusi
     if (mode === 'partial') state.truncated = true
     if (mode === 'large') state.body += 'x'.repeat(270000) + '\nrequest-123 SUCCESS\n'
     const result = await runtime.assertContains(checkpointId, 'request-123', 'SUCCESS', 0)
-    assert.equal(result.result, 'INCONCLUSIVE', mode)
+    assert.equal(result.result, mode === 'large' ? 'PASS' : 'INCONCLUSIVE', mode)
   }
+})
+
+test('explicit log scan cap remains inconclusive and reports the next useful range', async t => {
+  const { state, runtime } = await fixture(t)
+  const { checkpointId } = await runtime.checkpoint('abc123')
+  state.body += 'x'.repeat(270000) + '\nrequest-123 SUCCESS\n'
+  const result = await runtime.assertContains(checkpointId, 'request-123', 'SUCCESS', 0, { tailBytes: 65536 })
+  assert.equal(result.result, 'INCONCLUSIVE')
+  assert.equal(result.reason, 'LOG_SCAN_INCOMPLETE_BYTES')
+  assert.ok(result.checkedBytes > 0)
+  assert.ok(result.suggestedTailBytes > result.tailBytes)
+})
+
+test('read-only tail returns recent redacted lines without consuming a checkpoint', async t => {
+  const { state, runtime } = await fixture(t)
+  state.body += 'request-123 token=secret-value\nrequest-999 done\n'
+  const view = await runtime.tail('abc123', 2, 4096)
+  assert.equal(view.mode, 'READ_ONLY')
+  assert.equal(view.checkpointConsumed, false)
+  assert.match(view.text, /request-999 done/)
+  assert.doesNotMatch(view.text, /secret-value/)
 })
 
 test('unsupported Range and unsafe instance inputs are rejected before an assertion', async t => {

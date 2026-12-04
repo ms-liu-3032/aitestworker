@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { mkdir, readFile, rename, rmdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { callApi, projectPath, type Binding } from './client.js'
 import { LocalCoverageStore, type CheckKind } from './local-coverage.js'
 import { writeLocalAutomationSuiteReport } from './report.js'
@@ -24,7 +24,9 @@ const runId = (run: unknown) => run && typeof run === 'object' && 'id' in run &&
 export type Workflow = { id: string; principal: string; projectId: number; assetId: number; kind: Kind;
   targetOrigin: string; scenario: string; branch?: 'REUSE' | 'FRESH'; coverageTaskId?: string;
   result: 'RUNNING' | 'BLOCKED' | 'INCOMPLETE' | 'PASS' | 'FAIL';
-  nodes: Node[]; execution?: Execution; createdAt: string; updatedAt: string }
+  nodes: Node[]; execution?: Execution; createdAt: string; updatedAt: string;
+  executionAttempt?: number; timeoutMs?: number; lastHeartbeatAt?: string; interruptedAt?: string;
+  retryNonce?: string }
 export type PendingActionCategory = 'HUMAN_REVIEW' | 'INTERACTION_CONFIRMATION' | 'TEST_DATA_REQUIRED'
   | 'FAILURE_TRIAGE' | 'RULE_CONFIRMATION' | 'RESULT_WRITEBACK' | 'ASSET_MAINTENANCE'
   | 'SOURCE_GOVERNANCE' | 'CASE_DISPOSITION' | 'PRODUCT_DEFECT' | 'PRODUCT_CLARIFICATION'
@@ -35,26 +37,144 @@ export type PendingAction = { id: string; assetId?: number; category: PendingAct
 export type Suite = { id: string; principal: string; projectId: number; createdAt: string; updatedAt: string;
   result: 'RUNNING' | 'INCOMPLETE' | 'PASS' | 'FAIL' | 'BLOCKED';
   environmentRules?: string[]; reportPath?: string; reportError?: string;
+  lastHeartbeatAt?: string; interruptedAt?: string; backgroundError?: string;
   closeoutStatus?: 'ACTION_REQUIRED' | 'WAITING_HUMAN' | 'COMPLETE'; pendingActions?: PendingAction[];
   executionPlan?: { mode: 'DIRECT' | 'SERIAL_UI' | 'PARALLEL_API' | 'HYBRID';
     groups: { id: string; kind: Kind; assetIds: number[]; maxConcurrency: number; reason: string }[] };
   items: { assetId: number; kind: Kind; targetOrigin: string; scenario: string; workflowId?: string; status: string;
     error?: string; reportPath?: string; caseNo?: string; runId?: number; sessionId?: number; caseResult?: string }[] }
 const NODES: NodeName[] = ['RECALL', 'RULE_SNAPSHOT', 'BRANCH', 'EXECUTE', 'EVIDENCE', 'REPORT', 'VERDICT']
+const DEFAULT_EXECUTION_TIMEOUT_MS = 180_000
+const DEFAULT_HEARTBEAT_MS = 5_000
+
+type WorkflowStoreOptions = { executionTimeoutMs?: number; heartbeatMs?: number; staleAfterMs?: number }
+type Lease = { token: string; workflowId: string; pid: number; heartbeatAt: string; expiresAt: string }
+
+class WorkflowTimeoutError extends Error {
+  constructor(readonly timeoutMs: number) {
+    super(`自动化执行超过 ${Math.ceil(timeoutMs / 1000)} 秒，已请求终止并收口为失败`)
+  }
+}
 
 /** Persist each transition before continuing. This is a task ledger, not an alternative AITestWork asset database. */
 export class AutomationWorkflowStore {
-  constructor(private readonly root = join(homedir(), '.dsh', 'aitestwork-workflows')) {}
+  private readonly executionTimeoutMs: number
+  private readonly heartbeatMs: number
+  private readonly staleAfterMs: number
+
+  constructor(private readonly root = join(homedir(), '.dsh', 'aitestwork-workflows'),
+    options: WorkflowStoreOptions = {}) {
+    this.executionTimeoutMs = options.executionTimeoutMs ?? DEFAULT_EXECUTION_TIMEOUT_MS
+    this.heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
+    this.staleAfterMs = options.staleAfterMs ?? this.executionTimeoutMs * 2
+    if (!Number.isSafeInteger(this.executionTimeoutMs) || this.executionTimeoutMs < 1_000
+        || !Number.isSafeInteger(this.heartbeatMs) || this.heartbeatMs < 50
+        || !Number.isSafeInteger(this.staleAfterMs) || this.staleAfterMs < this.executionTimeoutMs)
+      throw new Error('自动化流程超时或租约配置无效')
+  }
 
   private file(id: string) {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('自动化任务 ID 无效')
     return join(this.root, `${id}.json`)
   }
 
-  async get(id: string, principal: string): Promise<Workflow> {
-    const task = JSON.parse(await readFile(this.file(id), 'utf8')) as Workflow
-    if (task.principal !== principal) throw new Error('自动化任务与当前 AITestWork 连接不匹配')
+  private lock(id: string) { return `${this.file(id)}.lock` }
+
+  private async load(id: string): Promise<Workflow> {
+    return JSON.parse(await readFile(this.file(id), 'utf8')) as Workflow
+  }
+
+  private async reconcileStale(task: Workflow): Promise<Workflow> {
+    const execute = task.nodes.find(item => item.name === 'EXECUTE')
+    if (execute?.status !== 'RUNNING') return task
+    const heartbeat = Date.parse(task.lastHeartbeatAt || execute.updatedAt || task.updatedAt)
+    if (Number.isFinite(heartbeat) && Date.now() - heartbeat <= this.staleAfterMs) return task
+    const now = new Date().toISOString()
+    execute.status = 'FAILED'
+    execute.error = '执行进程心跳已过期，原业务动作结果未知；确认目标系统状态后才能重试'
+    execute.updatedAt = now
+    task.result = 'INCOMPLETE'
+    task.interruptedAt = now
+    task.retryNonce = randomUUID()
+    task.lastHeartbeatAt = now
+    await this.save(task)
+    await rm(this.lock(task.id), { recursive: true, force: true })
     return task
+  }
+
+  async get(id: string, principal: string): Promise<Workflow> {
+    let task = await this.load(id)
+    if (task.principal !== principal) throw new Error('自动化任务与当前 AITestWork 连接不匹配')
+    task = await this.reconcileStale(task)
+    return task
+  }
+
+  async recoverStale(principal: string) {
+    const names = await readdir(this.root).catch(() => [])
+    const recovered: { workflowId: string; assetId: number; retryNonce: string }[] = []
+    let scanned = 0
+    for (const name of names.filter(name => /^[a-f0-9-]{36}\.json$/.test(name))) {
+      try {
+        const task = await this.load(name.slice(0, -5))
+        if (task.principal !== principal) continue
+        scanned++
+        const before = task.retryNonce
+        const next = await this.reconcileStale(task)
+        if (next.retryNonce && next.retryNonce !== before)
+          recovered.push({ workflowId: next.id, assetId: next.assetId, retryNonce: next.retryNonce })
+      } catch { /* A corrupt or concurrently replaced task is reported only when addressed by ID. */ }
+    }
+    return { scanned, recoveredCount: recovered.length, recovered,
+      nextAction: recovered.length
+        ? '逐项核对目标系统是否已产生业务结果；只有确认不会重复写入后，才使用 retryNonce 解锁重试。'
+        : '没有发现当前连接下心跳过期的执行任务。' }
+  }
+
+  async prepareRetry(id: string, principal: string, retryNonce: string, safeToRetry: boolean) {
+    const task = await this.get(id, principal)
+    const execute = task.nodes.find(item => item.name === 'EXECUTE')!
+    if (execute.status !== 'FAILED' || !task.retryNonce) throw new Error('该任务没有可重试的失败执行')
+    if (!safeToRetry) throw new Error('必须先核对目标系统未产生重复业务结果，再确认安全重试')
+    if (!retryNonce || retryNonce !== task.retryNonce) throw new Error('重试令牌无效或已使用')
+    task.result = 'RUNNING'
+    task.execution = undefined
+    task.interruptedAt = undefined
+    task.retryNonce = undefined
+    task.lastHeartbeatAt = undefined
+    task.executionAttempt = (task.executionAttempt || 1) + 1
+    for (const node of task.nodes) if (['EXECUTE', 'EVIDENCE', 'REPORT', 'VERDICT'].includes(node.name)) {
+      node.status = 'PENDING'
+      node.output = undefined
+      node.error = undefined
+      node.updatedAt = new Date().toISOString()
+    }
+    await this.save(task)
+    return task
+  }
+
+  private async writeLease(path: string, lease: Lease) {
+    const temp = `${path}/.lease-${randomUUID()}.tmp`
+    await writeFile(temp, JSON.stringify(lease), { flag: 'wx', mode: 0o600 })
+    await rename(temp, `${path}/lease.json`)
+  }
+
+  private async acquireLease(task: Workflow): Promise<{ path: string; lease: Lease }> {
+    const path = this.lock(task.id)
+    try { await mkdir(path, { mode: 0o700 }) }
+    catch {
+      const lease = await readFile(`${path}/lease.json`, 'utf8').then(value => JSON.parse(value) as Lease).catch(() => undefined)
+      const lockStat = await stat(path).catch(() => undefined)
+      const expires = lease ? Date.parse(lease.expiresAt) : (lockStat?.mtimeMs || Date.now()) + this.staleAfterMs
+      if (Number.isFinite(expires) && expires > Date.now())
+        throw new Error('该自动化任务已在执行，不能并发重跑同一任务')
+      await rm(path, { recursive: true, force: true })
+      await mkdir(path, { mode: 0o700 })
+    }
+    const now = Date.now()
+    const lease: Lease = { token: randomUUID(), workflowId: task.id, pid: process.pid,
+      heartbeatAt: new Date(now).toISOString(), expiresAt: new Date(now + this.staleAfterMs).toISOString() }
+    await this.writeLease(path, lease)
+    return { path, lease }
   }
 
   private async save(task: Workflow) {
@@ -87,6 +207,7 @@ export class AutomationWorkflowStore {
     const task: Workflow = { id: randomUUID(), principal: JSON.stringify([binding.serverUrl, binding.userId, binding.connectionId]),
       projectId: input.projectId, assetId: input.assetId, kind: input.kind, targetOrigin: target.origin,
       scenario: input.scenario.trim(), result: 'RUNNING', createdAt: now, updatedAt: now,
+      executionAttempt: 1, timeoutMs: this.executionTimeoutMs,
       nodes: NODES.map(name => ({ name, status: 'PENDING' })) }
     await this.save(task)
     try {
@@ -127,19 +248,47 @@ export class AutomationWorkflowStore {
     }
   }
 
-  async execute(task: Workflow, run: () => Promise<Execution>, binding: Binding): Promise<Workflow> {
+  async execute(task: Workflow, run: (signal: AbortSignal) => Promise<Execution>, binding: Binding): Promise<Workflow> {
     if (task.result !== 'RUNNING' || task.nodes.find(item => item.name === 'BRANCH')?.status !== 'PASS')
       throw new Error('自动化任务尚未完成资产召回、规则快照和复用分支')
-    const lock = `${this.file(task.id)}.lock`
-    try { await mkdir(lock) } catch { throw new Error('该自动化任务已在执行，不能并发重跑同一任务') }
+    const acquired = await this.acquireLease(task)
+    let heartbeatBusy = false
+    let heartbeat: ReturnType<typeof setInterval> | undefined
     try {
       const latest = await this.get(task.id, task.principal)
       if (latest.nodes.find(item => item.name === 'EXECUTE')?.status !== 'PENDING')
         throw new Error('该任务已启动执行；请查看现有结果，勿重复触发业务操作')
       task = latest
+      task.timeoutMs = this.executionTimeoutMs
+      task.lastHeartbeatAt = new Date().toISOString()
       await this.node(task, 'EXECUTE', 'RUNNING')
+      const refresh = async () => {
+        if (heartbeatBusy) return
+        heartbeatBusy = true
+        try {
+          const now = Date.now()
+          acquired.lease.heartbeatAt = new Date(now).toISOString()
+          acquired.lease.expiresAt = new Date(now + this.staleAfterMs).toISOString()
+          task.lastHeartbeatAt = acquired.lease.heartbeatAt
+          await this.writeLease(acquired.path, acquired.lease)
+          await this.save(task)
+        } finally { heartbeatBusy = false }
+      }
+      heartbeat = setInterval(() => void refresh(), this.heartbeatMs)
+      heartbeat.unref?.()
+      const controller = new AbortController()
+      let timer: ReturnType<typeof setTimeout> | undefined
       try {
-        const produced = await run()
+        const producedPromise = Promise.resolve().then(() => run(controller.signal))
+        const timeoutPromise = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            const error = new WorkflowTimeoutError(this.executionTimeoutMs)
+            controller.abort(error)
+            reject(error)
+          }, this.executionTimeoutMs)
+          timer.unref?.()
+        })
+        const produced = await Promise.race([producedPromise, timeoutPromise])
         // Persist only the result references. Raw failure context can include page data.
         task.execution = { status: produced.status, result: produced.result, reportPath: produced.reportPath,
           reportError: produced.reportError, id: typeof produced.id === 'string' ? produced.id : undefined,
@@ -149,13 +298,18 @@ export class AutomationWorkflowStore {
         await this.node(task, 'EXECUTE', task.execution.result === 'PASS' ? 'PASS' : 'FAILED',
           { result: task.execution.result, status: task.execution.status, localRunId: task.execution.id })
       } catch (error) {
-        task.result = 'FAIL'
+        task.result = error instanceof WorkflowTimeoutError ? 'INCOMPLETE' : 'FAIL'
+        if (error instanceof WorkflowTimeoutError) {
+          task.interruptedAt = new Date().toISOString()
+          task.retryNonce = randomUUID()
+        }
         await this.node(task, 'EXECUTE', 'FAILED', undefined, error instanceof Error ? error.message : String(error))
         return task
-      }
+      } finally { if (timer) clearTimeout(timer) }
       return this.finalize(task, binding)
     } finally {
-      await rmdir(lock)
+      if (heartbeat) clearInterval(heartbeat)
+      await rm(acquired.path, { recursive: true, force: true })
     }
   }
 
@@ -219,6 +373,8 @@ export class AutomationSuiteStore {
   constructor(private readonly workflows: AutomationWorkflowStore,
     private readonly root = join(homedir(), '.dsh', 'aitestwork-workflows')) {}
 
+  private readonly staleAfterMs = DEFAULT_EXECUTION_TIMEOUT_MS * 2
+
   private file(id: string) {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('套件任务 ID 无效')
     return join(this.root, `suite-${id}.json`)
@@ -232,10 +388,96 @@ export class AutomationSuiteStore {
     await rename(temp, this.file(suite.id))
   }
 
+  private async load(id: string) {
+    return JSON.parse(await readFile(this.file(id), 'utf8')) as Suite
+  }
+
   async get(id: string, principal: string) {
-    const suite = JSON.parse(await readFile(this.file(id), 'utf8')) as Suite
+    const suite = await this.load(id)
     if (suite.principal !== principal) throw new Error('套件任务与当前 AITestWork 连接不匹配')
+    let childHeartbeat = 0
+    let reconciled = false
+    for (const item of suite.items.filter(item => item.status === 'RUNNING' && item.workflowId)) {
+      try {
+        const flow = await this.workflows.get(item.workflowId!, principal)
+        if (flow.nodes.find(node => node.name === 'EXECUTE')?.status === 'RUNNING')
+          childHeartbeat = Math.max(childHeartbeat, Date.parse(flow.lastHeartbeatAt || flow.updatedAt) || 0)
+        else {
+          item.status = flow.result
+          item.reportPath = flow.execution?.reportPath
+          item.runId = runId(flow.execution?.run)
+          item.sessionId = flow.execution?.sessionId
+          item.caseResult = flow.execution?.result
+          item.error = flow.nodes.find(node => node.status === 'FAILED' || node.status === 'BLOCKED')?.error
+            || flow.execution?.failureReason
+          reconciled = true
+        }
+      } catch { /* The suite reconciliation below will surface a stale/missing child. */ }
+    }
+    if (reconciled) await this.save(suite)
+    const heartbeat = Math.max(Date.parse(suite.lastHeartbeatAt || suite.updatedAt), childHeartbeat)
+    if (suite.result === 'RUNNING' && Number.isFinite(heartbeat)
+        && Date.now() - heartbeat > this.staleAfterMs
+        && suite.items.some(item => ['PENDING', 'READY', 'RUNNING'].includes(item.status))) {
+      suite.result = 'INCOMPLETE'
+      suite.interruptedAt = new Date().toISOString()
+      suite.backgroundError = '后台执行心跳已过期；已完成项保留，请使用原 suiteId 续跑剩余清单'
+      for (const item of suite.items.filter(item => item.status === 'RUNNING')) {
+        item.status = 'READY'
+        item.error = '宿主中断，原执行结果未知；核对目标系统后再续跑该项'
+      }
+      await this.save(suite)
+    }
     return suite
+  }
+
+  async heartbeat(id: string, principal: string) {
+    const suite = await this.load(id)
+    if (suite.principal !== principal) throw new Error('套件任务与当前 AITestWork 连接不匹配')
+    suite.result = 'RUNNING'
+    suite.lastHeartbeatAt = new Date().toISOString()
+    suite.interruptedAt = undefined
+    suite.backgroundError = undefined
+    await this.save(suite)
+  }
+
+  async markItem(id: string, principal: string, assetId: number, status: string, error?: string) {
+    const suite = await this.load(id)
+    if (suite.principal !== principal) throw new Error('套件任务与当前 AITestWork 连接不匹配')
+    const item = suite.items.find(candidate => candidate.assetId === assetId)
+    if (!item) throw new Error('资产不在固定套件清单中')
+    item.status = status
+    item.error = error
+    suite.lastHeartbeatAt = new Date().toISOString()
+    await this.save(suite)
+  }
+
+  async interrupt(id: string, principal: string, error: unknown) {
+    const suite = await this.load(id)
+    if (suite.principal !== principal) throw new Error('套件任务与当前 AITestWork 连接不匹配')
+    suite.result = 'INCOMPLETE'
+    suite.interruptedAt = new Date().toISOString()
+    suite.backgroundError = error instanceof Error ? error.message : String(error)
+    for (const item of suite.items.filter(item => item.status === 'RUNNING')) item.status = 'READY'
+    await this.save(suite)
+    return suite
+  }
+
+  async findActive(principal: string, projectId: number, targetOrigin: string): Promise<Suite | undefined> {
+    const files = await readdir(this.root).catch(() => [])
+    const matches: Suite[] = []
+    for (const name of files.filter(name => /^suite-[a-f0-9-]{36}\.json$/.test(name))) {
+      try {
+        const raw = JSON.parse(await readFile(join(this.root, name), 'utf8')) as Suite
+        if (raw.principal !== principal) continue
+        const suite = await this.get(raw.id, principal)
+        if (suite.principal === principal && suite.projectId === projectId
+            && ['RUNNING', 'INCOMPLETE'].includes(suite.result)
+            && suite.items.some(item => item.targetOrigin === targetOrigin)
+            && suite.items.some(item => ['PENDING', 'READY', 'RUNNING'].includes(item.status))) matches.push(suite)
+      } catch { /* Ignore corrupt/unrelated historical ledgers; they are never selected. */ }
+    }
+    return matches.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
   }
 
   private action(category: PendingActionCategory, assetId: number | undefined, title: string,
@@ -360,7 +602,7 @@ export class AutomationSuiteStore {
 
   async start(binding: Binding, projectId: number,
     items: { assetId: number; kind: Kind; targetUrl: string; scenario: string; preflightError?: string }[],
-    environmentRules: string[] = []) {
+    environmentRules: string[] = [], deferred = false) {
     if (!Number.isSafeInteger(projectId) || projectId < 1 || !Array.isArray(items)
         || items.length < 1 || items.length > 1000 || new Set(items.map(item => item.assetId)).size !== items.length)
       throw new Error('套件须有 1–1000 个互不重复的资产 ID')
@@ -379,19 +621,49 @@ export class AutomationSuiteStore {
     const suite: Suite = { id: randomUUID(), principal: JSON.stringify([binding.serverUrl,
       binding.userId, binding.connectionId]), projectId, createdAt: now, updatedAt: now,
       result: 'RUNNING', closeoutStatus: 'ACTION_REQUIRED', pendingActions: [], environmentRules,
+      lastHeartbeatAt: now,
       executionPlan: { mode, groups },
       items: items.map(item => ({ assetId: item.assetId, kind: item.kind,
-        targetOrigin: new URL(item.targetUrl).origin, scenario: item.scenario, status: 'PENDING' })) }
+        targetOrigin: new URL(item.targetUrl).origin, scenario: item.scenario,
+        status: item.preflightError ? 'BLOCKED' : 'PENDING', error: item.preflightError })) }
     await this.save(suite)
-    for (let index = 0; index < items.length; index++) {
-      if (items[index].preflightError) {
-        suite.items[index].status = 'BLOCKED'
-        suite.items[index].error = items[index].preflightError
-        await this.save(suite)
-        continue
-      }
+    if (deferred) return suite
+    return this.prepare(suite.id, binding)
+  }
+
+  async startExclusive(binding: Binding, projectId: number,
+    items: { assetId: number; kind: Kind; targetUrl: string; scenario: string; preflightError?: string }[],
+    environmentRules: string[] = [], deferred = false) {
+    const principal = JSON.stringify([binding.serverUrl, binding.userId, binding.connectionId])
+    const origins = [...new Set(items.map(item => new URL(item.targetUrl).origin))]
+    if (origins.length !== 1) throw new Error('项目全量套件一次只能绑定一个目标站点')
+    const key = createHash('sha256').update(JSON.stringify([principal, projectId, origins[0]])).digest('hex')
+    const lock = join(this.root, `suite-singleflight-${key}.lock`)
+    await mkdir(this.root, { recursive: true, mode: 0o700 })
+    try { await mkdir(lock, { mode: 0o700 }) }
+    catch {
+      const lockStat = await stat(lock).catch(() => undefined)
+      if (!lockStat || Date.now() - lockStat.mtimeMs <= 60_000)
+        throw new Error('同一项目和目标站点正在建立全量套件，请读取现有任务')
+      await rm(lock, { recursive: true, force: true })
+      await mkdir(lock, { mode: 0o700 })
+    }
+    try {
+      const existing = await this.findActive(principal, projectId, origins[0])
+      if (existing) return { suite: existing, existing: true }
+      return { suite: await this.start(binding, projectId, items, environmentRules, deferred), existing: false }
+    } finally { await rm(lock, { recursive: true, force: true }) }
+  }
+
+  async prepare(id: string, binding: Binding) {
+    const principal = JSON.stringify([binding.serverUrl, binding.userId, binding.connectionId])
+    const suite = await this.get(id, principal)
+    for (let index = 0; index < suite.items.length; index++) {
+      if (suite.items[index].status !== 'PENDING') continue
       try {
-        const flow = await this.workflows.start(binding, { projectId, ...items[index] })
+        const item = suite.items[index]
+        const flow = await this.workflows.start(binding, { projectId: suite.projectId,
+          assetId: item.assetId, kind: item.kind, targetUrl: item.targetOrigin, scenario: item.scenario })
         suite.items[index].workflowId = flow.id
         suite.items[index].status = flow.result === 'BLOCKED' ? 'BLOCKED' : 'READY'
         suite.items[index].error = flow.nodes.find(node => node.status === 'FAILED' || node.status === 'BLOCKED')?.error
@@ -401,7 +673,7 @@ export class AutomationSuiteStore {
       }
       await this.save(suite)
     }
-    suite.result = suite.items.some(item => item.status === 'BLOCKED') ? 'INCOMPLETE' : 'RUNNING'
+    suite.result = suite.items.some(item => ['PENDING', 'READY', 'RUNNING'].includes(item.status)) ? 'RUNNING' : 'INCOMPLETE'
     await this.save(suite)
     return suite
   }
@@ -432,7 +704,6 @@ export class AutomationSuiteStore {
     if (suite.result === 'PASS' && suite.closeoutStatus !== 'COMPLETE') suite.result = 'INCOMPLETE'
     let reportCreated = false
     try {
-      // The final suite PDF is immutable and generated once. Re-finalization only refreshes the ledger.
       if (suite.reportPath && (await stat(suite.reportPath).catch(() => null))?.isFile()) {
         // Keep the original final report; do not repeatedly rebuild or reopen it.
       } else if (suite.items.some(item => ['PENDING', 'READY', 'RUNNING'].includes(item.status))) {

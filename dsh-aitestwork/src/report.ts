@@ -39,6 +39,8 @@ export type LocalReportInput = {
   completedStepCount?: number
   storageStatus: 'RECORDED' | 'EVIDENCE_PENDING' | 'RUN_WRITE_PENDING' | 'LOCAL_ONLY' | 'LOCAL_CAPTURE_INCOMPLETE'
   logEvidence?: LogEvidence[]
+  expectedOutcomes?: { id: string; title: string; sourceRef?: string; automation?: string }[]
+  assertionResults?: { assertionIndex: number; expectedRef?: string; stepIndex?: number; result: 'PASS' | 'FAIL'; reason?: string }[]
   startedAt: number
 }
 
@@ -56,9 +58,10 @@ export type LocalApiReportInput = {
   storageStatus: 'RECORDED' | 'EVIDENCE_PENDING' | 'RUN_WRITE_PENDING' | 'LOCAL_ONLY'
   evidenceId?: number
   logEvidence?: LogEvidence[]
+  expectedOutcomes?: { id: string; title: string; sourceRef?: string; automation?: string }[]
   startedAt: number
   steps: readonly { method: string; path: string; statusCode?: number; durationMs: number; error?: string }[]
-  assertions: readonly { stepIndex: number; target: string; path?: string; operator: string; passed: boolean }[]
+  assertions: readonly { stepIndex: number; target: string; path?: string; operator: string; passed: boolean; expectedRef?: string }[]
 }
 
 export type SuiteReportItem = { assetId: number; caseNo: string; caseTitle: string; kind: 'UI' | 'API';
@@ -159,6 +162,21 @@ function logSummary(input: { logEvidence?: LogEvidence[] }): string {
   return input.logEvidence?.length ? `<h2>日志断言</h2><pre>${escapeHtml(JSON.stringify(input.logEvidence, null, 2))}</pre>` : ''
 }
 
+function attributionTable(input: { expectedOutcomes?: LocalReportInput['expectedOutcomes'];
+  assertionResults?: LocalReportInput['assertionResults']; logEvidence?: LogEvidence[] }): string {
+  if (!input.expectedOutcomes?.length) return '<h2>预期归因</h2><p>当前资产尚未声明编号预期条目；本次只能展示聚合断言结果。</p>'
+  const rows = input.expectedOutcomes.map(outcome => {
+    const main = (input.assertionResults || []).filter(item => item.expectedRef === outcome.id)
+    const logs = (input.logEvidence || []).filter(item => item.expectedRef === outcome.id)
+    const mainResult = main.length ? (main.every(item => item.result === 'PASS') ? 'PASS'
+      : main.some(item => item.result === 'FAIL') ? 'FAIL' : '未执行')
+      : outcome.automation === 'MANUAL' ? '人工核验' : outcome.automation === 'NOT_APPLICABLE' ? '不适用' : '缺主断言'
+    const logResult = logs.length ? logs.map(item => `${item.ruleId}:${item.result}`).join('；') : '无关联日志（不影响主结论）'
+    return `<tr><td>${escapeHtml(outcome.id)}</td><td>${escapeHtml(outcome.title)}</td><td>${escapeHtml(outcome.sourceRef || '未提供')}</td><td>${escapeHtml(mainResult)}</td><td>${escapeHtml(logResult)}</td></tr>`
+  }).join('')
+  return `<h2>预期归因</h2><table><thead><tr><th>预期条目</th><th>内容</th><th>来源</th><th>主断言</th><th>日志证据</th></tr></thead><tbody>${rows}</tbody></table>`
+}
+
 function localTime(value: number): string {
   return new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
 }
@@ -232,7 +250,7 @@ export async function writeLocalAutomationReport(captureRoot: string, input: Loc
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${input.storageStatus.startsWith('LOCAL_') ? '本地' : 'AITestWork'} 测试报告 ${escapeHtml(input.caseNo)}</title>${reportStyle}</head><body>
 <h1>${input.storageStatus.startsWith('LOCAL_') ? '本地 UI 自动化测试报告' : 'AITestWork UI 自动化测试报告'}</h1><p class="${input.result === 'PASS' ? 'pass' : 'fail'}"><strong>${verdict}</strong> · ${escapeHtml(input.result)}</p>
 <div class="summary">${summaryCard('测试用例', input.caseTitle || input.caseNo, input.projectId === undefined ? `本地用例 · v${input.versionNo}` : `项目 ${input.projectId} · 资产 ${input.assetId} · v${input.versionNo}`)}${summaryCard('执行耗时', `${(input.durationMs / 1000).toFixed(2)} 秒`, `${input.stepCount} 个步骤 · 已完成 ${input.completedStepCount ?? 0} 个 · ${input.assertionCount} 个断言 · 失败步骤 ${failedStep}`)}${summaryCard('执行进度', input.executionState === 'NOT_STARTED' ? '动作未开始' : input.executionState === 'INTERRUPTED' ? '执行中断' : input.executionState === 'COMPLETED' ? '动作已完成' : '执行进度未知', `开始时间 ${localTime(input.startedAt)} · 采集会话 ${input.sessionId}`)}${summaryCard(input.storageStatus.startsWith('LOCAL_') ? '保存状态' : '回写状态', storageLabel(input.storageStatus), `原始截图 ${images.length} 张 · 展示 ${figures.length} 张`)}</div>
-${failure}<h2>运行截图 <small>按采集时间排序 · ${figures.length}/${images.length} 张</small></h2>${figures.length ? `<div class="gallery">${figures.join('\n')}</div>` : '<p>本次采集没有可嵌入的截图；请检查本地采集目录。</p>'}
+${failure}${attributionTable(input)}<h2>运行截图 <small>按采集时间排序 · ${figures.length}/${images.length} 张</small></h2>${figures.length ? `<div class="gallery">${figures.join('\n')}</div>` : '<p>本次采集没有可嵌入的截图；请检查本地采集目录。</p>'}
 <small>${input.storageStatus.startsWith('LOCAL_') ? '报告和 Playwright 原始证据仅保存在本机；后台仅接收运行结果与文件摘要。' : '报告和截图保存在本机；运行结果摘要回写状态以实际接口结果为准。'}</small>${logSummary(input)}</body></html>`
   const path = join(sessionDir, 'report.pdf')
   await renderReportPdf(html, path)
@@ -249,7 +267,9 @@ export async function writeLocalApiAutomationReport(captureRoot: string, input: 
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AITestWork 接口自动化测试报告 ${escapeHtml(input.caseNo)}</title>${reportStyle}</head><body>
 <h1>AITestWork 接口自动化测试报告</h1><p class="${input.result === 'PASS' ? 'pass' : 'fail'}"><strong>${input.result === 'PASS' ? '通过' : '未通过'}</strong> · ${escapeHtml(input.result)}</p>
 <div class="summary">${summaryCard('测试用例', input.caseTitle || input.caseNo, `${input.caseNo} · 项目 ${input.projectId} · 资产 ${input.assetId} · v${input.versionNo}`)}${summaryCard('执行耗时', `${(input.durationMs / 1000).toFixed(2)} 秒`, `${input.steps.length} 个请求步骤 · ${input.assertions.length} 个断言`)}${summaryCard('开始时间', localTime(input.startedAt), input.failureStepIndex === undefined ? '无失败步骤' : `失败步骤 ${input.failureStepIndex + 1}`)}${summaryCard('回写状态', storageLabel(input.storageStatus), `接口证据 ${input.evidenceId === undefined ? '待回写' : `#${input.evidenceId}`} · 无浏览器截图`)}</div>
-${input.failureReason ? `<p><strong>失败原因：</strong>${escapeHtml(input.failureReason.slice(0, 1000))}</p>` : ''}
+${input.failureReason ? `<p><strong>失败原因：</strong>${escapeHtml(input.failureReason.slice(0, 1000))}</p>` : ''}${attributionTable({ expectedOutcomes: input.expectedOutcomes,
+  assertionResults: input.assertions.map((item, assertionIndex) => ({ assertionIndex, expectedRef: item.expectedRef,
+    stepIndex: item.stepIndex, result: item.passed ? 'PASS' : 'FAIL' })), logEvidence: input.logEvidence })}
 <h2>请求步骤</h2><table><thead><tr><th>步骤</th><th>方法</th><th>路径模板</th><th>状态码</th><th>耗时</th><th>错误</th></tr></thead><tbody>${stepRows}</tbody></table>
 <h2>断言结果</h2><table><thead><tr><th>步骤</th><th>目标</th><th>字段路径</th><th>判断</th><th>结果</th></tr></thead><tbody>${assertionRows || '<tr><td colspan="5">无已执行断言</td></tr>'}</tbody></table>
 <small>报告仅保存在本机，不包含认证值、请求体或响应正文。接口运行没有浏览器截图；AITestWork 回写状态以实际接口结果为准。</small>${logSummary(input)}</body></html>`

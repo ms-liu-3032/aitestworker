@@ -46,7 +46,7 @@ test('execution approval is bound to project, target origin and current AITestWo
     const execute = events.get('tools/execute')
     const args = { projectId: 2, assetId: 5, targetUrl: 'https://test.example/app' }
     assert.equal((await gate({ name: 'aitestwork_run_auto_asset', arguments: args }, async () => ({ kind: 'allow' }))).kind, 'deny')
-    assert.equal((await commands.get('aitestwork-bind').handler({ rawInput: 'https://hub.example ABCDEFGHJKLM' })).kind, 'success')
+    assert.equal((await commands.get('aitest-bind').handler({ rawInput: 'https://hub.example ABCDEFGHJKLM' })).kind, 'success')
     const requested = await gate({ name: 'aitestwork_run_auto_asset', arguments: args }, async () => ({ kind: 'allow' }))
     assert.equal(requested.kind, 'ask')
     assert.match(requested.reason, /test\.example/)
@@ -64,7 +64,7 @@ test('execution approval is bound to project, target origin and current AITestWo
       async () => ({ kind: 'allow' }))).kind, 'ask')
     assert.equal((await gate({ name: 'aitestwork_run_auto_asset', arguments: { ...args, projectId: 3 } },
       async () => ({ kind: 'allow' }))).kind, 'ask')
-    await commands.get('aitestwork-unbind').handler()
+    await commands.get('aitest-unbind').handler()
     assert.equal((await gate({ name: 'aitestwork_run_auto_asset', arguments: args }, async () => ({ kind: 'allow' }))).kind, 'deny')
   } finally { globalThis.fetch = originalFetch }
 })

@@ -358,6 +358,36 @@ class AutomationAssetServiceTest {
     }
 
     @Test
+    void expectedOutcomeAttributionAndKnowledgeSourcesAreServerEnforcedForUiAndApi() throws Exception {
+        JsonNode ui = mapper.readTree("""
+                {"schemaVersion":3,"caseNo":"TC-001","page":"/items","intent":"READ","regressionTier":"REGRESSION","runtimeData":{},
+                 "knowledgeRefs":[{"type":"TOM","id":73,"role":"状态骨架"},{"type":"WIKI","id":"sms-template"}],
+                 "expectedOutcomes":[{"id":"e1","title":"提交后显示成功","sourceRef":"CASE:TC-001"}],
+                 "steps":[{"type":"click","locator":{"by":"text","value":"提交"},
+                   "waitForResponse":{"path":"/api/items","method":"POST"}}],
+                 "assertions":[{"by":"text","value":"完成","expectedRef":"e1","stepIndex":0}],
+                 "logAssertions":[{"id":"audit","stepIndex":0,"purpose":"BUSINESS_EVENT",
+                   "expected":"created","expectedRef":"e1"}]}
+                """);
+        assertDoesNotThrow(() -> service.canonical(ui, "TC-001"));
+        JsonNode missingMain = ui.deepCopy();
+        ((ObjectNode) missingMain.path("assertions").get(0)).remove("expectedRef");
+        assertThrows(BusinessException.class, () -> service.canonical(missingMain, "TC-001"));
+
+        JsonNode api = mapper.readTree("""
+                {"schemaVersion":3,"caseNo":"TC-API","regressionTier":"SMOKE","runtimeData":{"tenantId":{"required":true,"pattern":"^[A-Z0-9]+$"}},
+                 "knowledgeRefs":[{"type":"CASE","id":"TC-API"}],
+                 "expectedOutcomes":[{"id":"e1","title":"返回成功"}],
+                 "steps":[{"method":"GET","path":"/tenants/${tenantId}"}],
+                 "assertions":[{"stepIndex":0,"target":"STATUS","operator":"EQ","expected":200,"expectedRef":"e1"}]}
+                """);
+        assertDoesNotThrow(() -> service.canonical(api, "TC-API", "API"));
+        JsonNode invalidContract = api.deepCopy();
+        ((ObjectNode) invalidContract.path("runtimeData").path("tenantId")).put("pattern", "[");
+        assertThrows(BusinessException.class, () -> service.canonical(invalidContract, "TC-API", "API"));
+    }
+
+    @Test
     void logRuleChangesCannotMasqueradeAsLocatorSelfHealing() throws Exception {
         JsonNode original = mapping("旧入口", "${phone13}", "邀请成功");
         var rule = mapper.createObjectNode().put("id", "request").put("stepIndex", 0)

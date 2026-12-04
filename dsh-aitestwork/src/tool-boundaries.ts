@@ -13,6 +13,7 @@ export const TOOL_BOUNDARIES: Record<string, ToolBoundary> = {
   aitestwork_resume_project_automation: 'HOST_APPROVAL',
   aitestwork_heal_and_verify_auto_asset: 'HOST_APPROVAL',
   aitestwork_resolve_suite_action: 'HOST_APPROVAL',
+  aitestwork_retry_automation_workflow: 'HOST_APPROVAL',
   aitestwork_run_local_ui: 'HOST_APPROVAL',
   // RUNNER_EVIDENCE
   aitestwork_attach_ui_rule_runs: 'RUNNER_EVIDENCE',
@@ -21,6 +22,7 @@ export const TOOL_BOUNDARIES: Record<string, ToolBoundary> = {
   aitestwork_local_coverage_attach: 'RUNNER_EVIDENCE',
   aitestwork_local_log_assert_contains: 'RUNNER_EVIDENCE',
   aitestwork_local_log_checkpoint: 'RUNNER_EVIDENCE',
+  aitestwork_local_log_discard_checkpoint: 'RUNNER_EVIDENCE',
   // BACKEND_ROUTE
   aitestwork_add_ui_rule_check: 'BACKEND_ROUTE',
   aitestwork_copy_ui_asset_version: 'BACKEND_ROUTE',
@@ -59,9 +61,11 @@ export const TOOL_BOUNDARIES: Record<string, ToolBoundary> = {
   aitestwork_local_log_disconnect: 'LOCAL_STORE',
   aitestwork_local_log_instances: 'LOCAL_STORE',
   aitestwork_local_log_resolve: 'LOCAL_STORE',
+  aitestwork_local_log_tail: 'READ_ONLY',
   aitestwork_local_save_design: 'LOCAL_STORE',
   aitestwork_local_set_mapping: 'LOCAL_STORE',
   aitestwork_record_suite_actions: 'LOCAL_STORE',
+  aitestwork_recover_stale_workflows: 'LOCAL_STORE',
   // READ_ONLY
   aitestwork_find_auto_asset_candidates: 'READ_ONLY',
   aitestwork_find_navigation_anchors: 'READ_ONLY',
@@ -100,6 +104,7 @@ export const TOOL_BOUNDARIES: Record<string, ToolBoundary> = {
   aitestwork_search_reusable_automation: 'READ_ONLY',
   aitestwork_search_test_assets: 'READ_ONLY',
   aitestwork_search_wiki: 'READ_ONLY',
+  aitestwork_scan_automation_readiness: 'READ_ONLY',
   aitestwork_validate_case_batch: 'READ_ONLY',
 }
 

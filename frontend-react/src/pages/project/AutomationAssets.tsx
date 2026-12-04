@@ -28,6 +28,33 @@ function navigationInfo(mapping: Record<string, unknown>) {
   return { entryPage: anchor.entryPage, targetPage: String(mapping.page || ''), steps: anchor.steps.length };
 }
 
+function MappingContractOverview({ mapping }: { mapping: Record<string, unknown> }) {
+  const outcomes = Array.isArray(mapping.expectedOutcomes) ? mapping.expectedOutcomes as Array<Record<string, unknown>> : [];
+  const refs = Array.isArray(mapping.knowledgeRefs) ? mapping.knowledgeRefs as Array<Record<string, unknown>> : [];
+  const runtime = mapping.runtimeData && typeof mapping.runtimeData === 'object' && !Array.isArray(mapping.runtimeData)
+    ? Object.entries(mapping.runtimeData as Record<string, Record<string, unknown>>) : [];
+  const assertions = Array.isArray(mapping.assertions) ? mapping.assertions as Array<Record<string, unknown>> : [];
+  const linked = (id: unknown) => assertions.filter(item => item.expectedRef === id).length;
+  return <div className="mb-3 grid gap-3 lg:grid-cols-3" aria-label="执行映射业务摘要">
+    <section className="rounded-lg border bg-white p-3"><h4 className="font-medium">数据契约</h4>
+      <p className="mt-1 text-xs text-gray-500">回归层级：{String(mapping.regressionTier || 'REGRESSION（默认）')}</p>
+      {runtime.length ? <ul className="mt-2 space-y-1 text-sm">{runtime.map(([name, rule]) => <li key={name}>
+        <strong>{name}</strong>{rule.required ? '（必填）' : '（可选）'}{rule.description ? `：${String(rule.description)}` : ''}
+      </li>)}</ul> : <p className="mt-2 text-sm text-amber-700">未声明运行数据契约；环境切换前需要补齐。</p>}
+    </section>
+    <section className="rounded-lg border bg-white p-3"><h4 className="font-medium">预期与主断言</h4>
+      {outcomes.length ? <ul className="mt-2 space-y-1 text-sm">{outcomes.map(item => <li key={String(item.id)}>
+        <strong>{String(item.id)}</strong> · {String(item.title || '未命名预期')} · {item.automation === 'MANUAL' ? '人工核验' : item.automation === 'NOT_APPLICABLE' ? '不适用' : `主断言 ${linked(item.id)} 条`}
+      </li>)}</ul> : <p className="mt-2 text-sm text-amber-700">未拆分编号预期；报告只能显示聚合结论。</p>}
+    </section>
+    <section className="rounded-lg border bg-white p-3"><h4 className="font-medium">知识来源</h4>
+      {refs.length ? <ul className="mt-2 space-y-1 text-sm">{refs.map((item, index) => <li key={`${String(item.type)}-${String(item.id)}-${index}`}>
+        {String(item.type)} #{String(item.id)}{item.role ? ` · ${String(item.role)}` : ''}
+      </li>)}</ul> : <p className="mt-2 text-sm text-amber-700">未关联用例/TOM/Wiki 来源，变更影响无法追溯。</p>}
+    </section>
+  </div>;
+}
+
 function approvalBlocker(asset: AutomationAsset): string | null {
   if (asset.caseMissing) return '关联用例已不存在；请舍弃此资产并为现有用例建立映射';
   if (asset.caseStale) return '关联用例已改版；须生成候选版并重新执行验证';
@@ -110,6 +137,10 @@ const selectionGuidance: Record<SelectionMode, { title: string; description: str
 
 function executionStatusLabel(status: string) {
   return ({ VERIFIED: '已验证', DRAFT: '待验证', DEGRADED: '需要修复', BLOCKED: '已阻断', ARCHIVED: '已舍弃' } as Record<string, string>)[status] || status;
+}
+
+function assetCaseName(asset: AutomationAsset) {
+  return asset.caseTitle?.trim() || asset.caseNo || `原用例 #${asset.caseId}`;
 }
 
 export default function AutomationAssets() {
@@ -471,14 +502,14 @@ export default function AutomationAssets() {
     {loading ? <p className="text-sm text-gray-500">加载中…</p> : items.length === 0
       ? <div className="rounded-xl border bg-white p-8 text-center text-sm text-gray-500">暂无自动化资产。可在 DSH 中对已有用例提出执行映射，跑通后会显示为已验证。</div>
       : <div className="overflow-x-auto rounded-xl border bg-white"><table className="w-full min-w-[1040px] text-left text-sm">
-          <thead className="bg-gray-50 text-gray-500"><tr><th className="p-3"><div className="flex items-center gap-2"><input type="checkbox" aria-label={selectionMode === 'PROMOTE' ? '选择本页全部可提交草稿资产' : selectionMode === 'REVIEW' ? '选择本页全部可审核资产' : selectionMode === 'SYSTEM' ? '选择本页全部可申请系统级资产' : selectionMode === 'SYSTEM_REVIEW' ? '选择本页全部待审系统级申请' : '选择本页全部可发布资产'} checked={currentPageAllSelected} onChange={event => toggleCurrentPage(event.target.checked)} /><span className="whitespace-nowrap text-xs">选择</span></div></th><th className="p-3">用例</th><th className="p-3">类型</th><th className="p-3">归属</th><th className="p-3">提交人</th><th className="p-3">执行状态</th><th className="p-3">审核</th><th className="p-3">当前版本</th><th className="p-3">自愈次数</th><th className="p-3">操作</th></tr></thead>
+          <thead className="bg-gray-50 text-gray-500"><tr><th className="p-3"><div className="flex items-center gap-2"><input type="checkbox" aria-label={selectionMode === 'PROMOTE' ? '选择本页全部可提交草稿资产' : selectionMode === 'REVIEW' ? '选择本页全部可审核资产' : selectionMode === 'SYSTEM' ? '选择本页全部可申请系统级资产' : selectionMode === 'SYSTEM_REVIEW' ? '选择本页全部待审系统级申请' : '选择本页全部可发布资产'} checked={currentPageAllSelected} onChange={event => toggleCurrentPage(event.target.checked)} /><span className="whitespace-nowrap text-xs">选择</span></div></th><th className="p-3">用例名称</th><th className="p-3">类型</th><th className="p-3">归属</th><th className="p-3">提交人</th><th className="p-3">执行状态</th><th className="p-3">审核</th><th className="p-3">当前版本</th><th className="p-3">自愈次数</th><th className="p-3">操作</th></tr></thead>
           <tbody>{items.map(asset => {
             const blocker = rowSelectionBlocker(asset, selectionMode, permissions);
             const limitReached = checkedIds.length >= BATCH_LIMIT && !batchSelection[asset.id];
             return <Fragment key={asset.id}><tr className="border-t align-top">
             <td className="p-3"><div className="flex min-w-[150px] items-start gap-2"><input className="mt-1" type="checkbox" aria-label={`选择资产 ${asset.caseNo || asset.id}`} aria-describedby={blocker || limitReached ? `asset-selection-reason-${asset.id}` : undefined} disabled={Boolean(blocker) || limitReached} checked={Boolean(batchSelection[asset.id])} onChange={event => toggleAsset(asset, event.target.checked)} />
               {(blocker || limitReached) && <span id={`asset-selection-reason-${asset.id}`} className="text-xs leading-5 text-gray-500">{limitReached ? `单次最多选择 ${BATCH_LIMIT} 项` : blocker}</span>}</div></td>
-            <td className="p-3 font-medium">{asset.caseNo || `#${asset.caseId}`}</td>
+            <td className="p-3 font-medium" title={asset.caseNo || undefined}>{assetCaseName(asset)}</td>
             <td className="p-3">{asset.assetType === 'API' ? '接口' : 'UI'}</td>
             <td className="p-3">{asset.caseKind === 'FORMAL' ? '正式用例' : '个人草稿'}</td>
             <td className="p-3">#{asset.createdBy}</td>
@@ -497,7 +528,7 @@ export default function AutomationAssets() {
     <div ref={fallbackDetailHostRef} />
     {selected && (items.some(item => item.id === selected.id) ? detailHost : fallbackDetailHost) && createPortal(<div className="p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">{selected.caseNo || `原用例 #${selected.caseId}`} · {selected.assetType === 'API' ? '接口' : 'UI'} 映射 v{selected.currentVersion}</h2>
+        <h2 className="font-semibold">{assetCaseName(selected)} · {selected.assetType === 'API' ? '接口' : 'UI'} 映射 v{selected.currentVersion}</h2>
         <div className="flex gap-2">
           {selected.status === 'BLOCKED' && <button disabled={busy} onClick={() => act('unblock')} className="rounded bg-amber-100 px-3 py-2 text-sm text-amber-800 disabled:opacity-50">人工确认解除阻断</button>}
           {(permissions.canManage || selected.caseKind === 'DRAFT') && !approvalBlocker(selected) && selected.reviewStatus === 'PENDING' && <button disabled={busy} onClick={() => act('approve')} className="rounded bg-green-100 px-3 py-2 text-sm text-green-800 disabled:opacity-50">审核通过</button>}
@@ -546,9 +577,11 @@ export default function AutomationAssets() {
           ? `在 DSH 中说“重新验证项目 ${project} 中自动化资产 #${selected.id} 的候选 v${candidate.versionNo}”。` : ''}</p>}
       {selected.caseStale && !selected.caseMissing && <p className="mt-2 text-sm text-amber-700">用例已从 v{selected.sourceCaseVersion} 更新到 v{selected.caseVersion}；复验通过后再审核。</p>}
       {version && <div className="mt-4"><h3 className="mb-2 text-sm font-semibold">执行映射</h3>
+        <MappingContractOverview mapping={version.mapping} />
         {selected.assetType === 'UI' && navigationInfo(version.mapping) && <p className="mb-2 rounded border border-blue-100 bg-blue-50 p-2 text-sm text-blue-900">导航锚点：{navigationInfo(version.mapping)?.entryPage} → {navigationInfo(version.mapping)?.targetPage} · {navigationInfo(version.mapping)?.steps} 步；到达后再执行本用例功能步骤。</p>}
         {selected.assetType === 'API' && <p className="mb-2 text-xs text-gray-500">密钥以引用保存；执行证据仅含请求摘要、响应哈希和断言结果。</p>}
-        <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded bg-gray-50 p-3 text-xs">{JSON.stringify(version.mapping, null, 2)}</pre></div>}
+        <details><summary className="cursor-pointer text-sm text-blue-700">查看技术映射 JSON</summary>
+          <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-all rounded bg-gray-50 p-3 text-xs">{JSON.stringify(version.mapping, null, 2)}</pre></details></div>}
       {candidate && <div className="mt-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm">候选 v{candidate.versionNo}：{candidate.status === 'DRAFT' ? '待验证' : '已舍弃'}。修订依据：{candidate.changeReason}<pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify(candidate.mapping, null, 2)}</pre></div>}
       {editing && <div className="mt-4 space-y-2 rounded-lg border border-blue-100 bg-blue-50 p-4">
         <label className="block text-sm font-medium">修订依据</label>

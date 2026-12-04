@@ -8,8 +8,27 @@ type CaseSummary = { id: number; caseNo: string; caseTitle: string; moduleName: 
 type Mapping = { caseNo: string; page: string; steps: Record<string, unknown>[];
   assertions: Record<string, unknown>[]; logAssertions?: Record<string, unknown>[]; [key: string]: unknown }
 type Version = { mapping: Mapping; status: string; versionNo: number }
-export type MappingEdit = { operation: 'replace' | 'insert' | 'remove'; section: 'page' | 'schemaVersion' | 'intent' | 'runtimeData' | 'preconditions' | 'mutationProof' | 'navigation' | 'steps' | 'assertions' | 'logAssertions';
+export type MappingEdit = { operation: 'replace' | 'insert' | 'remove'; section: 'page' | 'schemaVersion' | 'intent' | 'regressionTier' | 'runtimeData' | 'expectedOutcomes' | 'knowledgeRefs' | 'localeHints' | 'localeNormalization' | 'preconditions' | 'mutationProof' | 'navigation' | 'steps' | 'assertions' | 'logAssertions';
   index?: number; value?: unknown }
+
+function copyPreflightIssues(mapping: Mapping): string[] {
+  const issues: string[] = []
+  mapping.steps.forEach((step, index) => {
+    const type = String(step.type || '')
+    if (['fill', 'select'].includes(type) && (typeof step.data !== 'string'
+        || !/^\$\{[A-Za-z][A-Za-z0-9_]*\}$/.test(step.data))) {
+      issues.push(`steps[${index}].data 必须改为 \${参数名}`)
+    }
+  })
+  ;(mapping.logAssertions || []).forEach((rule, index) => {
+    const stepIndex = Number(rule.stepIndex)
+    const step = mapping.steps[stepIndex]
+    if (!step || !['click', 'press'].includes(String(step.type)) || !step.waitForResponse) {
+      issues.push(`logAssertions[${index}] 要求 steps[${stepIndex}].waitForResponse 绑定已核实业务响应`)
+    }
+  })
+  return issues
+}
 
 function terms(value: string): string[] {
   const normalized = value.toLocaleLowerCase().normalize('NFKC')
@@ -30,7 +49,8 @@ function score(queryTerms: string[], item: CaseSummary, asset: Asset): number {
   return [...new Set(queryTerms)].reduce((total, term) => total + (haystack.includes(term) ? term.length : 0), 0)
 }
 
-export async function findAutoAssetCandidates(binding: Binding, projectId: number, change: string) {
+export async function findAutoAssetCandidates(binding: Binding, projectId: number, change: string,
+  allowSourceAssetId?: number) {
   if (typeof change !== 'string' || !change.trim() || change.length > 500) {
     throw new Error('请提供不超过 500 字的本次需求变化')
   }
@@ -62,7 +82,7 @@ export async function findAutoAssetCandidates(binding: Binding, projectId: numbe
       reviewStatus: asset.reviewStatus, caseStale: !!asset.caseStale, caseMissing: !!asset.caseMissing,
       matchScore: score(queryTerms, item, asset),
     }))
-    .filter(item => item.matchScore > 0)
+    .filter(item => item.matchScore > 0 || item.assetId === allowSourceAssetId)
     .sort((a, b) => b.matchScore - a.matchScore || b.assetId - a.assetId)
     .slice(0, 12)
   return {
@@ -70,6 +90,7 @@ export async function findAutoAssetCandidates(binding: Binding, projectId: numbe
     assetListMayBeTruncated: assets.length >= 200,
     formalSearchMayBeTruncated: formalResults.some(result => result.length >= 50),
     candidates,
+    explicitlyAllowedSourceAssetId: allowSourceAssetId,
     nextAction: candidates.length
       ? '先读取候选资产的完整映射和归属用例，比较需求差异；同一用例修订原资产版本，新用例复制相关映射后绑定新用例并验证。业务断言变化不能作为定位自愈。'
       : '未在本次可见候选中命中；检查项目、权限与检索范围，不要把本结果当作全库不存在。',
@@ -83,15 +104,39 @@ export function applyMappingEdits(source: Mapping, edits: MappingEdit[], targetC
   if (typeof targetCaseNo !== 'string' || !targetCaseNo.trim()) throw new Error('目标用例编号不能为空')
   const mapping = structuredClone(source)
   if (!Array.isArray(mapping.steps) || !Array.isArray(mapping.assertions)) throw new Error('原映射缺少步骤或断言')
+  const structuralErrors: string[] = []
+  const lengths: Record<string, number> = {
+    steps: mapping.steps.length, assertions: mapping.assertions.length,
+    preconditions: Array.isArray(mapping.preconditions) ? mapping.preconditions.length : 0,
+    logAssertions: Array.isArray(mapping.logAssertions) ? mapping.logAssertions.length : 0,
+  }
+  edits.forEach((edit, position) => {
+    if (!edit || !['replace', 'insert', 'remove'].includes(edit.operation)
+        || !['page', 'schemaVersion', 'intent', 'regressionTier', 'runtimeData', 'expectedOutcomes', 'knowledgeRefs', 'localeHints', 'localeNormalization', 'preconditions', 'mutationProof', 'navigation', 'steps', 'assertions', 'logAssertions'].includes(edit.section)) {
+      structuralErrors.push(`edits[${position}] 操作或 section 无效`); return
+    }
+    if (['steps', 'assertions', 'preconditions', 'logAssertions'].includes(edit.section)) {
+      const size = lengths[edit.section]
+      const max = edit.operation === 'insert' ? size : size - 1
+      if (!Number.isSafeInteger(edit.index) || edit.index! < 0 || edit.index! > max) {
+        structuralErrors.push(`edits[${position}] ${edit.section} 的差异序号无效；当前合法范围为 ${edit.operation === 'insert' ? `0-${size}` : `0-${Math.max(-1, size - 1)}`}`)
+      } else if (edit.operation === 'insert') lengths[edit.section]++
+      else if (edit.operation === 'remove') lengths[edit.section]--
+      if (edit.operation !== 'remove' && (!edit.value || typeof edit.value !== 'object' || Array.isArray(edit.value))) {
+        structuralErrors.push(`edits[${position}].value 须为完整对象`)
+      }
+    }
+  })
+  if (structuralErrors.length) throw new Error(`映射差异校验失败（${structuralErrors.length} 项）：${structuralErrors.join('；')}`)
   for (const edit of edits) {
     if (!edit || !['replace', 'insert', 'remove'].includes(edit.operation)
-        || !['page', 'schemaVersion', 'intent', 'runtimeData', 'preconditions', 'mutationProof', 'navigation', 'steps', 'assertions', 'logAssertions'].includes(edit.section)) throw new Error('映射差异操作无效')
-    if (edit.section === 'navigation' || edit.section === 'mutationProof' || edit.section === 'runtimeData') {
+        || !['page', 'schemaVersion', 'intent', 'regressionTier', 'runtimeData', 'expectedOutcomes', 'knowledgeRefs', 'localeHints', 'localeNormalization', 'preconditions', 'mutationProof', 'navigation', 'steps', 'assertions', 'logAssertions'].includes(edit.section)) throw new Error('映射差异操作无效')
+    if (['navigation', 'mutationProof', 'runtimeData', 'expectedOutcomes', 'knowledgeRefs', 'localeHints', 'localeNormalization'].includes(edit.section)) {
       if (edit.index !== undefined || edit.operation === 'insert'
           || (edit.operation === 'replace' && (!edit.value || typeof edit.value !== 'object'
             || Array.isArray(edit.value)))) throw new Error(`${edit.section} 只允许整体替换或移除`)
-      if (edit.operation === 'remove') delete mapping[edit.section]
-      else mapping[edit.section] = structuredClone(edit.value)
+      if (edit.operation === 'remove') delete (mapping as Record<string, unknown>)[edit.section]
+      else (mapping as Record<string, unknown>)[edit.section] = structuredClone(edit.value)
       continue
     }
     if (edit.section === 'page') {
@@ -100,10 +145,11 @@ export function applyMappingEdits(source: Mapping, edits: MappingEdit[], targetC
       mapping.page = edit.value
       continue
     }
-    if (edit.section === 'schemaVersion' || edit.section === 'intent') {
+    if (edit.section === 'schemaVersion' || edit.section === 'intent' || edit.section === 'regressionTier') {
       if (edit.operation !== 'replace' || edit.index !== undefined
-          || (edit.section === 'schemaVersion' ? edit.value !== 2
-            : !['READ', 'CREATE', 'UPDATE', 'DELETE'].includes(String(edit.value)))) {
+          || (edit.section === 'schemaVersion' ? ![2, 3].includes(Number(edit.value))
+            : edit.section === 'intent' ? !['READ', 'CREATE', 'UPDATE', 'DELETE'].includes(String(edit.value))
+              : !['SMOKE', 'REGRESSION', 'EXTENDED'].includes(String(edit.value)))) {
         throw new Error(`${edit.section} 只允许替换为受支持的值`)
       }
       mapping[edit.section] = edit.value
@@ -127,7 +173,11 @@ export function applyMappingEdits(source: Mapping, edits: MappingEdit[], targetC
   }
   if (!mapping.steps.length || !mapping.assertions.length) throw new Error('修订后须保留步骤与断言')
   mapping.caseNo = targetCaseNo.trim()
-  if (mapping.schemaVersion === 2) validateLocalMapping(mapping as never)
+  if (mapping.schemaVersion === 2 || mapping.schemaVersion === 3) {
+    const issues = copyPreflightIssues(mapping)
+    if (issues.length) throw new Error(`复制前置校验失败（${issues.length} 项）：${issues.join('；')}`)
+    validateLocalMapping(mapping as never)
+  }
   return mapping
 }
 

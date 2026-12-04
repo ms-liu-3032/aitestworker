@@ -4,7 +4,7 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AdminLogRuntime } from '../dist/admin-logs.js'
-import { LogAssertionRun, selectLogSources, responseCorrelation } from '../dist/log-assertions.js'
+import { LogAssertionRun, selectLogSources, responseCorrelation, resolveLogExpected } from '../dist/log-assertions.js'
 import { executeApiAutomationAsset } from '../dist/api-automation.js'
 import { applyMappingEdits } from '../dist/asset-reuse.js'
 import { runUiMapping } from '../dist/automation.js'
@@ -13,6 +13,12 @@ const rule = { id: 'inviteRequest', stepIndex: 0, purpose: 'REQUEST_ASSOCIATION'
 const mapping = { caseNo: 'TC-LOG', steps: [{ method: 'POST', path: '/vsk/vst-visitor/api/invitations' }],
   assertions: [{ stepIndex: 0, target: 'JSON', path: '$.code', operator: 'EQ', expected: 0 }], logAssertions: [rule] }
 const source = id => ({ instanceId: id, serviceName: 'VST-VISITOR', status: 'UP', logfileAvailable: true })
+
+test('log assertion expected values resolve runtime parameters', () => {
+  assert.equal(resolveLogExpected('sendSmsMsg tempId ${smsInvVisitor}', { smsInvVisitor: '107796' }),
+    'sendSmsMsg tempId 107796')
+  assert.throws(() => resolveLogExpected('tempId ${missing}', {}), /缺少日志断言运行参数/)
+})
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'log-rules-'))
   const state = { rows: [source('one'), source('two')], logs: { one: 'history\n', two: 'history\n' }, denied: false, reads: [] }
@@ -75,14 +81,11 @@ test('instance change during action and correlation failure yield inconclusive r
   }
 })
 
-test('same environment requires explicit admin URL and rejects origin switching', async t => {
+test('log platform uses an explicit full URL and cannot drift during one session', async t => {
   const { runtime } = await fixture(t)
-  runtime.useTarget('https://alpha.example/vsk/main/')
-  assert.equal(runtime.baseUrl, undefined)
-  assert.throws(() => runtime.useTarget('https://beta.example/vsk/main/'), /ENVIRONMENT_CHANGED/)
-  await runtime.close()
-  runtime.useTarget('https://beta.example/vsk/main/')
-  assert.equal(runtime.baseUrl, undefined)
+  runtime.configure('https://logs.example/admin')
+  assert.equal(runtime.baseUrl, 'https://logs.example/admin')
+  assert.throws(() => runtime.configure('https://other.example/admin'), /LOG_PLATFORM_CHANGED/)
 })
 
 test('API run records log diagnostics without blocking the request or case result', async t => {

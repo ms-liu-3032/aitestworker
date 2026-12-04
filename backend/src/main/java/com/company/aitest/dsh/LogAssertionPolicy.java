@@ -18,13 +18,15 @@ final class LogAssertionPolicy {
         if (!rules.isArray() || rules.size() > 10) fail("日志断言须为至多 10 项的数组");
         var ids = new HashSet<String>();
         for (JsonNode rule : rules) {
-            fields(rule, Set.of("id", "stepIndex", "serviceName", "purpose", "expected", "timeoutMs", "required", "correlation"));
+            fields(rule, Set.of("id", "stepIndex", "serviceName", "purpose", "expected", "expectedRef", "timeoutMs", "required", "correlation"));
             String id = rule.path("id").asText();
             int index = rule.path("stepIndex").asInt(-1);
             if (!id.matches("[A-Za-z][A-Za-z0-9_-]{0,63}") || !ids.add(id)
                     || !rule.path("stepIndex").isIntegralNumber() || !rule.path("stepIndex").canConvertToInt() || index < 0 || index >= mapping.path("steps").size()) fail("日志规则 ID 或步骤序号无效");
             if (!Set.of("REQUEST_ASSOCIATION", "BUSINESS_EVENT").contains(rule.path("purpose").asText())) fail("日志规则须声明关联证据或业务事件目的");
             if (rule.has("required") && !rule.path("required").isBoolean()) fail("日志规则 required 须为布尔值");
+            if (rule.has("expectedRef") && !rule.path("expectedRef").asText().matches("[A-Za-z][A-Za-z0-9._:-]{0,63}"))
+                fail("日志规则预期归因编号无效");
             JsonNode expected = rule.path("expected");
             if (!expected.isTextual() || expected.asText().isBlank() || expected.asText().length() > 512
                     || expected.asText().contains("\n") || expected.asText().contains("\r")
@@ -55,10 +57,11 @@ final class LogAssertionPolicy {
         var seen = new HashSet<String>();
         ArrayNode clean = mapper.createArrayNode();
         for (JsonNode item : evidence) {
-            fields(item, Set.of("ruleId", "stepIndex", "purpose", "expected", "serviceName", "result", "reason", "correlationSha256", "instances"));
+            fields(item, Set.of("ruleId", "stepIndex", "purpose", "expected", "expectedRef", "serviceName", "result", "reason", "correlationSha256", "instances"));
             JsonNode rule = byId.get(item.path("ruleId").asText());
             if (rule == null || !seen.add(item.path("ruleId").asText()) || !item.path("stepIndex").equals(rule.path("stepIndex"))
-                    || !item.path("expected").equals(rule.path("expected")) || !item.path("purpose").equals(rule.path("purpose"))) fail("日志证据与冻结规则不一致");
+                    || !item.path("expected").equals(rule.path("expected")) || !item.path("purpose").equals(rule.path("purpose"))
+                    || !item.path("expectedRef").equals(rule.path("expectedRef"))) fail("日志证据与冻结规则不一致");
             String result = item.path("result").asText();
             if (!Set.of("PASS", "FAIL", "INCONCLUSIVE").contains(result)) fail("日志证据结果无效");
             if (!item.path("reason").asText().matches("[A-Z0-9_]{1,100}")) fail("日志证据原因无效");
